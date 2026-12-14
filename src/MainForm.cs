@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Video Compressor")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.1.1.0")]
 
 sealed class MainForm : Form
 {
@@ -85,7 +85,7 @@ sealed class MainForm : Form
         Text = "Video Compressor";
         BackColor = Color.White;
         ForeColor = Ink;
-        ShowIcon = false;
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         ClientSize = new Size(Px(558), Px(470));
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;

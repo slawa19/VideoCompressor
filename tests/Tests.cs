@@ -148,6 +148,7 @@ static class Tests
             form.Shown += (sender, e) => {
                 try
                 {
+                    Check(form.ShowIcon && form.Icon != null && form.Icon != SystemIcons.Application, "Window icon");
                     Preview(preview + "-empty.png", form);
                     Button compress = form.Controls.OfType<Button>().Single(b => b.Text == "Сжать");
                     Button reveal = form.Controls.OfType<Button>().Single(b => b.Text == "Открыть папку");

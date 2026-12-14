@@ -6,7 +6,7 @@ try {
     New-Item -ItemType Directory -Force bin | Out-Null
     $options = @('/nologo','/langversion:5','/warnaserror+','/codepage:65001','/platform:x64','/optimize+',
         '/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll',
-        '/win32manifest:src\app.manifest')
+        '/win32manifest:src\app.manifest','/win32icon:src\VideoCompressor.ico')
     & $csc @options /target:winexe /out:bin\VideoCompressor.exe src\*.cs
     if ($LASTEXITCODE) { throw 'Build failed' }
     if ($Test -or $Integration -or $Preview) {
