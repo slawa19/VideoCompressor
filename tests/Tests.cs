@@ -1,0 +1,224 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows.Forms;
+
+static class Tests
+{
+    static int passed;
+    static void Check(bool ok, string message)
+    {
+        if (!ok) throw new Exception(message);
+        passed++;
+    }
+    static void Reject(Action test)
+    {
+        try { test(); }
+        catch (InvalidDataException) { passed++; return; }
+        throw new Exception("Expected rejection");
+    }
+
+    static void Unit()
+    {
+        var m = new Media { Height = 1080, Width = 1920, Size = 100000000,
+            Fps = 30, Duration = 624, AudioIndex = 1, Channels = 2, AudioRate = 128000 };
+        var p = CompressionPlanner.Create(m, 50000000, true);
+        Check(p.Video == 525000 && p.Audio == 96000 && p.Width == 830 && p.Height == 466, "HEVC");
+        var h = CompressionPlanner.Create(m, 50000000, false);
+        Check(h.Width == 690 && h.Height == 388, "AVC");
+        Check(CompressionPlanner.ParseLimit("0,000001") == 1 && CompressionPlanner.ParseLimit("25.5") == 25500000, "MB");
+        foreach (var bad in new[] {"-1","abc","0","1,3.4","1.0000001","1e3","99999999999999"})
+            Reject(() => CompressionPlanner.ParseLimit(bad));
+        Reject(() => CompressionPlanner.Create(m, 100000000, true));
+        Reject(() => CompressionPlanner.Create(m, 1000, true));
+        Check(CompressionPlanner.Retry(m, p, p.Limit + 1).Video < p.Video, "retry");
+        Reject(() => CompressionPlanner.Retry(m, p, p.Limit));
+        var shortClip = new Media { Height = 1080, Width = 1920, Size = 4000000, Fps = 30, Duration = 10 };
+        Check(CompressionPlanner.Create(shortClip, 1600000, true).Video == 1152000, "short reserve");
+        var result = new Media { Format = "mov,mp4", Codec = "hevc", Width = p.Width, Height = p.Height,
+            Size = p.Limit, Duration = 624, AudioCodec = "aac", Channels = 2, AudioIndex = 1, PixelFormat = "yuv420p" };
+        MediaProbe.Verify(m, p, result);
+        result.Duration -= 3;
+        Reject(() => MediaProbe.Verify(m, p, result));
+        result.Duration = m.Duration;
+        result.Rotation = 90;
+        Reject(() => MediaProbe.Verify(m, p, result));
+        m.Fps = 60;
+        Check(CompressionPlanner.Create(m, 50000000, true).ReduceFps, "60 fps");
+        m.Rotation = -90;
+        Check(CompressionPlanner.Create(m, 50000000, true).Width == 466, "rotation");
+        m.AudioRate = 20000;
+        Check(CompressionPlanner.Create(m, 50000000, true).Audio == 48000, "AAC min");
+        m.AudioIndex = -1; m.Sar = 1.5; m.Width = 1001;
+        var silent = CompressionPlanner.Create(m, 50000000, true);
+        Check(silent.Audio == 0 && silent.Height % 2 == 0 && silent.Width % 2 == 0, "odd SAR");
+        var args = EncoderRunner.Arguments(m, silent, true, "file");
+        Check(args.Contains("-an") && !args.Contains("-rc") && !args.Contains("-fs"), "CLI");
+        Check(Tools.Quote("a b\\") == "\"a b\\\\\"" && Tools.Quote("a\"b") == "\"a\\\"b\"", "quotes");
+        Check(!Tools.IsLocal(@"\\host\video.mp4") && !Tools.IsLocal("https://test"), "local");
+        string json = @"{ 'format':{'duration':'120'}, 'streams':[
+          {'index':0,'codec_type':'video','disposition':{'attached_pic':1}},
+          {'index':1,'codec_type':'video','width':1280,'height':720,'pix_fmt':'yuv420p',
+           'duration':'10','avg_frame_rate':'0/0','nb_frames':'240','sample_aspect_ratio':'4:3'},
+          {'index':2,'codec_type':'audio'},
+          {'index':3,'codec_type':'audio','duration':'10','disposition':{'default':1}}]}".Replace('\'','"');
+        var chosen = MediaProbe.Parse(json);
+        Check(chosen.VideoIndex == 1 && chosen.AudioIndex == 3 && chosen.Skipped &&
+            chosen.Duration == 10 && chosen.Fps == 24 && chosen.Sar > 1, "streams");
+        Reject(() => MediaProbe.Parse(json.Replace("yuv420p","yuv420p10le")));
+        Reject(() => MediaProbe.Parse(json.Replace("\"pix_fmt\"", "\"color_transfer\":\"smpte2084\",\"pix_fmt\"")));
+        Reject(() => MediaProbe.Parse(json.Replace("\"pix_fmt\"", "\"field_order\":\"tt\",\"pix_fmt\"")));
+    }
+
+    sealed class Watch : IProgress<JobProgress>
+    {
+        public int Attempt;
+        public CancellationTokenSource Stop;
+        public void Report(JobProgress p)
+        {
+            Attempt = p.Attempt;
+            if (p.Percent > 0 && Stop != null) Stop.Cancel();
+        }
+    }
+
+    static void Preview(string path, MainForm form)
+    {
+        using (var bmp = new Bitmap(form.Width, form.Height))
+        {
+            form.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+
+    static void WaitUi(Func<bool> done)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!done())
+        {
+            Application.DoEvents();
+            Thread.Sleep(10);
+            if (timer.Elapsed.TotalSeconds > 90) throw new Exception("No UI completion");
+        }
+    }
+
+    static void InterfaceTest(string input, string preview)
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        string config = input + ".settings";
+        File.WriteAllText(config, "invalid");
+        using (var form = new MainForm(config))
+        {
+            form.ShowInTaskbar = false;
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(-30000, -30000);
+            form.Opacity = 0;
+            Exception failure = null;
+            form.Shown += (sender, e) => {
+                try
+                {
+                    Preview(preview + "-empty.png", form);
+                    Button compress = form.Controls.OfType<Button>().Single(b => b.Text == "Сжать");
+                    Button reveal = form.Controls.OfType<Button>().Single(b => b.Text == "Открыть папку");
+                    form.LoadFiles(new[] { input });
+                    WaitUi(() => compress.Text == "Сжать");
+                    Check(compress.Enabled, "UI ready");
+                    Preview(preview + "-loaded.png", form);
+                    compress.PerformClick();
+                    WaitUi(() => compress.Text == "Сжать");
+                    Check(reveal.Visible && File.ReadAllLines(config).Length == 2, "UI save");
+                    Preview(preview + "-done.png", form);
+                    compress.PerformClick();
+                    compress.PerformClick();
+                    WaitUi(() => compress.Text == "Сжать");
+                    Check(!reveal.Visible && compress.Enabled, "UI cancel");
+                }
+                catch (Exception ex) { failure = ex; }
+                finally { form.Close(); }
+            };
+            Application.Run(form);
+            if (failure != null) throw failure;
+        }
+        File.Delete(config);
+        File.Delete(Path.Combine(Path.GetDirectoryName(input), Path.GetFileNameWithoutExtension(input) + "_compressed.mp4"));
+    }
+
+    static void Integration(string file, string preview, bool cpu)
+    {
+        var tools = new Tools();
+        var encoder = new EncoderRunner(tools);
+        var token = CancellationToken.None;
+        var m = MediaProbe.Read(tools, file, token);
+        string folder = Path.Combine(Path.GetTempPath(), "vc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string originalName = Path.Combine(folder, "-Тест & demo.mp4");
+        string sentinel = Path.Combine(folder, "-Тест & demo_compressed.mp4");
+        string unrelated = Path.Combine(folder, "other.partial.mp4");
+        File.Copy(file, originalName);
+        if (preview != "") InterfaceTest(originalName, preview);
+        File.WriteAllText(sentinel, "untouched");
+        File.WriteAllText(unrelated, "untouched");
+        m = MediaProbe.Read(tools, originalName, token);
+        Console.WriteLine("input {0}x{1} {2:F2}s {3} B", m.Width, m.Height, m.Duration, m.Size);
+        Check(CompressionJob.FreeSpace(folder) > 0, "space");
+        long limit = Math.Min(m.Size / 2, (long)(m.Duration * 160000));
+        foreach (bool hevc in new[] {true,false})
+        {
+            var p = CompressionPlanner.Create(m, limit, hevc);
+            if (!cpu) encoder.CheckGpu(p, token);
+            var watch = new Watch();
+            var clock = Stopwatch.StartNew();
+            string final = new CompressionJob(tools, encoder).Run(m, p, folder, cpu, token, watch);
+            clock.Stop();
+            long size = new FileInfo(final).Length;
+            var result = MediaProbe.Read(tools, final, token);
+            Console.WriteLine("{0} {1}x{2} {3} / {4} B attempt {5} time {6}ms", result.Codec,
+                result.Width, result.Height, size, limit, watch.Attempt, clock.ElapsedMilliseconds);
+            Check(size <= limit && watch.Attempt <= 2 && final.EndsWith("_2.mp4"), "limit, collision");
+            if (m.Frames > 0 && m.Fps <= 30) Check(m.Frames == result.Frames, "frame count");
+            Tools.Run(tools.Ffmpeg, new[] {"-v","error","-nostdin","-xerror","-i",final,"-f","null","NUL"},
+                token, null, "decode");
+            File.Delete(final);
+        }
+        using (var stop = new CancellationTokenSource())
+        {
+            try
+            {
+                new CompressionJob(tools, encoder).Run(m, CompressionPlanner.Create(m, limit, true), folder,
+                    cpu, stop.Token, new Watch { Stop = stop });
+                throw new Exception("cancel failed");
+            }
+            catch (OperationCanceledException) { passed++; }
+        }
+        Check(File.ReadAllText(sentinel) == "untouched" && File.ReadAllText(unrelated) == "untouched" &&
+            Directory.GetFiles(folder).Length == 3, "cleanup");
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        using (var a = File.OpenRead(file))
+        using (var b = File.OpenRead(originalName))
+            Check(sha.ComputeHash(a).SequenceEqual(sha.ComputeHash(b)), "source hash");
+        File.Delete(originalName); File.Delete(sentinel); File.Delete(unrelated);
+        Directory.Delete(folder);
+    }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ru-RU");
+            Unit();
+            if (args.Length > 0 && args[0].StartsWith("reject="))
+                Reject(() => MediaProbe.Read(new Tools(), args[0].Substring(7), CancellationToken.None));
+            else if (args.Length > 0 && args[0].Length > 6)
+                Integration(Path.GetFullPath(args[0].Substring(6)),
+                    args.Length > 1 && args[1].StartsWith("preview=") ? args[1].Substring(8) : "", args.Contains("--cpu"));
+            Console.WriteLine("OK: {0} checks", passed);
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+}
