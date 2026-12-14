@@ -132,12 +132,70 @@ static class Tests
         }
     }
 
-    static void InterfaceTest(string input, string preview)
+    static void StartupTests(string folder)
+    {
+        string ff = Path.Combine(folder, "ffmpeg.exe"), probe = Path.Combine(folder, "ffprobe.exe");
+        string oldPath = Environment.GetEnvironmentVariable("PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("PATH", ".");
+            try { new Tools(); throw new Exception("relative PATH"); }
+            catch (FileNotFoundException e) { Check(e.Message.Contains("ffmpeg.exe") && e.Message.Contains("ffprobe.exe"), "no tools"); }
+            File.WriteAllText(ff, "invalid file");
+            try { new Tools(folder); throw new Exception("missing probe"); }
+            catch (FileNotFoundException e) { Check(e.Message.Contains("ffprobe.exe"), "no probe"); }
+            File.Move(ff, probe);
+            try { new Tools(folder); throw new Exception("missing ffmpeg"); }
+            catch (FileNotFoundException e) { Check(e.Message.Contains("ffmpeg.exe"), "no ffmpeg"); }
+            File.WriteAllText(ff, "invalid file");
+            try { new Tools(folder); throw new Exception("invalid probe"); }
+            catch (InvalidDataException e) { Check(e.Message.Contains("ffprobe.exe"), "broken image"); }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", oldPath);
+            File.Delete(ff);
+            File.Delete(probe);
+        }
+    }
+
+    static void InterfaceTest(string input, string preview, Tools tools)
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         string config = input + ".settings";
         File.WriteAllText(config, "invalid");
+        string oldPath = Environment.GetEnvironmentVariable("PATH");
+        Environment.SetEnvironmentVariable("PATH", null);
+        try
+        {
+            using (var recovery = new MainForm(config, new[] { input }))
+            {
+                recovery.ShowInTaskbar = false;
+                recovery.StartPosition = FormStartPosition.Manual;
+                recovery.Location = new Point(-30000, -30000);
+                recovery.Opacity = 0;
+                Exception error = null;
+                recovery.Shown += (s, e) => {
+                    try
+                    {
+                        var panels = recovery.Controls.OfType<Panel>();
+                        WaitUi(() => panels.Any(p => p.Controls.OfType<Button>().Any(b => b.Text == "Повторить")));
+                        Preview(preview + "-missing.png", recovery);
+                        Check(!recovery.AllowDrop, "no drag before setup");
+                        recovery.CheckStartup(Path.GetDirectoryName(tools.Ffmpeg));
+                        WaitUi(() => recovery.AllowDrop && recovery.Controls.OfType<Button>().Any(b => b.Text == "Сжать" && b.Enabled));
+                        Check(!recovery.Controls.OfType<Panel>().Any(p => p.Controls.OfType<Button>().Any(b => b.Text == "Повторить")),
+                              "manual location, pending file");
+                    }
+                    catch (Exception ex) { error = ex; }
+                    finally { recovery.Close(); }
+                };
+                Application.Run(recovery);
+                if (error != null) throw error;
+            }
+        }
+        finally { Environment.SetEnvironmentVariable("PATH", oldPath); }
         using (var form = new MainForm(config))
         {
             form.ShowInTaskbar = false;
@@ -148,6 +206,7 @@ static class Tests
             form.Shown += (sender, e) => {
                 try
                 {
+                    WaitUi(() => form.AllowDrop);
                     Check(form.ShowIcon && form.Icon != null && form.Icon != SystemIcons.Application, "Window icon");
                     Preview(preview + "-empty.png", form);
                     Button compress = form.Controls.OfType<Button>().Single(b => b.Text == "Сжать");
@@ -187,7 +246,11 @@ static class Tests
         string sentinel = Path.Combine(folder, "-Тест & demo_compressed.mp4");
         string unrelated = Path.Combine(folder, "other.partial.mp4");
         File.Copy(file, originalName);
-        if (preview != "") InterfaceTest(originalName, preview);
+        if (preview != "")
+        {
+            StartupTests(folder);
+            InterfaceTest(originalName, preview, tools);
+        }
         File.WriteAllText(sentinel, "untouched");
         File.WriteAllText(unrelated, "untouched");
         m = MediaProbe.Read(tools, originalName, token);

@@ -30,12 +30,15 @@ sealed class EncoderRunner
     {
         string name = plan.Encoder(false);
         if (plan.NeedsCpu) throw new InvalidDataException("Слишком маленький кадр для профиля NVENC.");
+        if (!tools.Encoders.Contains(name))
+            throw new InvalidDataException("В установленной сборке FFmpeg нет " + name + ".");
         if (ready.Contains(name)) return;
         var args = new List<string> { "-v","error","-nostdin","-f","lavfi","-i",
             "color=c=black:s=640x360:r=30","-frames:v","8" };
         VideoOptions(args, false, name, 525000);
         args.AddRange(new[] { "-f","null","NUL" });
-        Tools.Run(tools.Ffmpeg, args, token, null, "Проверка " + name + " не прошла.");
+        Tools.Run(tools.Ffmpeg, args, token, null,
+            "Не удалось запустить NVENC. Если есть видеокарта NVIDIA, проверьте её драйвер.");
         ready.Add(name);
     }
 

@@ -4,12 +4,13 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Video Compressor")]
-[assembly: System.Reflection.AssemblyVersion("0.1.1.0")]
+[assembly: System.Reflection.AssemblyVersion("0.1.2.0")]
 
 sealed class MainForm : Form
 {
@@ -27,6 +28,9 @@ sealed class MainForm : Form
     readonly Button choose, hevc, avc, action, reveal, details;
     readonly TextBox limit;
     readonly ToolTip tips = new ToolTip();
+    Panel recovery;
+    Control[] hiddenDuringSetup;
+    string[] pendingFiles;
     Tools tools;
     EncoderRunner encoder;
     CompressionJob job;
@@ -42,9 +46,8 @@ sealed class MainForm : Form
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var form = new MainForm())
+        using (var form = new MainForm(null, args))
         {
-            if (args.Length > 0) form.Shown += (s, e) => form.LoadFiles(args);
             Application.Run(form);
         }
     }
@@ -77,8 +80,9 @@ sealed class MainForm : Form
         return b;
     }
 
-    public MainForm(string settingsFile = null)
+    public MainForm(string settingsFile = null, string[] files = null)
     {
+        pendingFiles = files;
         if (settingsFile != null) settings = settingsFile;
         AutoScaleMode = AutoScaleMode.None;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
@@ -90,7 +94,7 @@ sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        AllowDrop = true;
+        AllowDrop = false;
         DragEnter += (s, e) => e.Effect = cancel == null && e.Data.GetDataPresent(DataFormats.FileDrop)
             ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += (s, e) => LoadFiles(e.Data.GetData(DataFormats.FileDrop) as string[]);
@@ -146,8 +150,91 @@ sealed class MainForm : Form
         AcceptButton = action;
         ReadSettings();
         SelectCodec(useHevc);
-        try { tools = new Tools(); encoder = new EncoderRunner(tools); }
-        catch (Exception ex) { Fail(ex); choose.Enabled = hevc.Enabled = avc.Enabled = AllowDrop = false; }
+        Shown += (s, e) => CheckStartup(null);
+    }
+
+    static void CheckFramework()
+    {
+        // Force the JSON dependency to load before the first file is opened.
+        new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject("{}");
+    }
+
+    internal async void CheckStartup(string folder)
+    {
+        if (cancel != null || tools != null) return;
+        if (recovery != null)
+        {
+            recovery.Dispose();
+            recovery = null;
+            foreach (var control in hiddenDuringSetup) control.Visible = true;
+        }
+        status.Text = "Проверка FFmpeg и FFprobe…";
+        cancel = new CancellationTokenSource();
+        CancellationToken token = cancel.Token;
+        bool frameworkReady = false;
+        try
+        {
+            CheckFramework();
+            frameworkReady = true;
+            tools = await Task.Run(() => new Tools(folder, token));
+            encoder = new EncoderRunner(tools);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!closing) ShowRecovery(ex, folder, frameworkReady);
+        }
+        finally
+        {
+            cancel.Dispose();
+            cancel = null;
+        }
+        if (closing) { Close(); return; }
+        if (tools == null) return;
+        AllowDrop = true;
+        SelectCodec(tools.Supports(useHevc) ? useHevc : !useHevc);
+        if (!tools.Supports(!useHevc))
+            note.Text = "В этой сборке FFmpeg доступен только " + (useHevc ? "HEVC." : "H.264.");
+        if (pendingFiles != null && pendingFiles.Length > 0) LoadFiles(pendingFiles);
+        pendingFiles = null;
+    }
+
+    void ShowRecovery(Exception ex, string folder, bool frameworkReady)
+    {
+        status.Text = "";
+        hiddenDuringSetup = Controls.Cast<Control>().Where(c => c.Visible).ToArray();
+        foreach (var control in hiddenDuringSetup) control.Visible = false;
+        recovery = Place(this, new Panel { BackColor = Color.White }, 0, 0, 558, 470);
+        recovery.BringToFront();
+        Caption(recovery, frameworkReady ? "Проверка FFmpeg" : "Проверка Windows",
+            28, 18, 502, 40, 18, Ink, true);
+        var reason = Place(recovery, new Panel { BackColor = Soft }, 28, 75, 502, 88);
+        Caption(reason, frameworkReady ? ex.Message : "Не удалось загрузить компонент .NET Framework для чтения данных.",
+            16, 4, 470, 80, 11, Red, true);
+        if (frameworkReady)
+        {
+            Caption(recovery, "Если FFmpeg уже установлен", 28, 176, 500, 28, 11, Ink, true);
+            Caption(recovery, "Укажите папку bin с файлами ffmpeg.exe и ffprobe.exe из одной сборки. Выбор действует до закрытия программы.",
+                28, 206, 500, 48, 10, Ink);
+            Caption(recovery, "Если компонентов нет или они повреждены", 28, 262, 500, 28, 11, Ink, true);
+            Caption(recovery, "Скачайте полную сборку для Windows x64 с ffmpeg.org/download.html. Распакуйте архив целиком, включая DLL, и укажите папку bin.",
+                28, 290, 500, 65, 10, Ink);
+            Caption(recovery, "Для автоматического поиска добавьте bin в PATH и перезапустите приложение.",
+                28, 354, 505, 44, 9, Muted);
+            var select = Btn(recovery, "Указать папку…", 358, 407, 172, 42, (s, e) => {
+                using (var picker = new FolderBrowserDialog { Description = "Выберите доверенную папку с ffmpeg.exe и ffprobe.exe",
+                                                            ShowNewFolderButton = false })
+                    if (picker.ShowDialog(this) == DialogResult.OK) CheckStartup(picker.SelectedPath);
+            });
+            select.BackColor = Blue;
+            select.ForeColor = Color.White;
+        }
+        else
+            Caption(recovery, "Восстановите .NET Framework 4.8.1 через обновления Windows или установщик Microsoft. Затем запустите Video Compressor ещё раз.",
+                28, 183, 500, 100, 11, Ink);
+        Btn(recovery, "Повторить", 202, 407, 140, 42, (s, e) => CheckStartup(folder));
+        Btn(recovery, "Подробности", 28, 407, 158, 42, (s, e) =>
+            MessageBox.Show(this, ex.GetBaseException().Message, "Диагностика", MessageBoxButtons.OK, MessageBoxIcon.Information));
     }
 
     void PaintDrop(object sender, PaintEventArgs e)
@@ -224,17 +311,23 @@ sealed class MainForm : Form
             try
             {
                 plan = CompressionPlanner.Create(media, CompressionPlanner.ParseLimit(limit.Text), useHevc);
-                summary.Text = plan.Describe(media, plan.NeedsCpu);
+                bool cpu = plan.NeedsCpu || !tools.Encoders.Contains(plan.Encoder(false));
+                if (plan.Audio > 0 && !tools.Encoders.Contains("aac"))
+                    throw new InvalidDataException("Для звука нужен кодировщик AAC. Установите полную сборку FFmpeg.");
+                if (cpu && !tools.Encoders.Contains(plan.Encoder(true)))
+                    throw new InvalidDataException("Для этого кадра нужен " + plan.Encoder(true) + ". Установите полную сборку FFmpeg.");
+                summary.Text = plan.Describe(media, cpu);
                 note.Text = (media.Skipped ? "Дополнительные дорожки, главы и субтитры не сохранятся. " : "") +
                     (media.Channels > 2 ? "Звук будет сведён в стерео. " : "") +
                     (Math.Min(plan.Width, plan.Height) < 360 ? "Низкое разрешение. " : "") +
-                    (plan.NeedsCpu ? "Потребуется CPU." : "");
+                    (cpu ? "Потребуется CPU." : "");
                 if (note.Text == "") note.Text = "Видео" + (plan.Audio > 0 ? " + звук AAC" : " без звука") +
                     ". Оригинал останется без изменений.";
             }
             catch (InvalidDataException ex)
             {
-                summary.Text = "Проверьте размер";
+                summary.Text = plan == null ? "Проверьте размер" : "Проверьте сборку FFmpeg";
+                plan = null;
                 note.ForeColor = Red;
                 note.Text = ex.Message;
             }
@@ -245,7 +338,14 @@ sealed class MainForm : Form
     void SetBusy(bool active)
     {
         limit.Enabled = !active && media != null;
-        choose.Enabled = hevc.Enabled = avc.Enabled = drop.Enabled = !active;
+        choose.Enabled = drop.Enabled = !active && tools != null;
+        hevc.Enabled = !active && tools != null && tools.Supports(true);
+        avc.Enabled = !active && tools != null && tools.Supports(false);
+        if (tools != null)
+        {
+            tips.SetToolTip(hevc, tools.Supports(true) ? "" : "В этой сборке FFmpeg нет кодировщика HEVC.");
+            tips.SetToolTip(avc, tools.Supports(false) ? "" : "В этой сборке FFmpeg нет кодировщика H.264.");
+        }
         action.Text = active ? "Отмена" : "Сжать";
         action.Enabled = active || plan != null;
         action.BackColor = active ? Red : plan != null ? Blue : Border;
@@ -364,6 +464,9 @@ sealed class MainForm : Form
             catch (InvalidDataException ex)
             {
                 token.ThrowIfCancellationRequested();
+                if (!tools.Encoders.Contains(plan.Encoder(true)))
+                    throw new InvalidDataException("NVENC недоступен. Обновите драйвер NVIDIA или установите FFmpeg с " +
+                        plan.Encoder(true) + ".", ex.GetBaseException());
                 string reason = ex.InnerException == null ? "" : "\r\n" + ex.InnerException.Message;
                 if (reason.Length > 500) reason = reason.Substring(0, 500) + "…";
                 if (MessageBox.Show(this, ex.Message + reason + "\r\n\r\nИспользовать " + plan.Encoder(true) +

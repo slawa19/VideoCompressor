@@ -12,18 +12,92 @@ sealed class Tools
     public readonly string Ffmpeg, Ffprobe;
     public static readonly string[] LocalOnly = { "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska" };
 
-    public Tools()
+    public readonly HashSet<string> Encoders = new HashSet<string>(StringComparer.Ordinal);
+
+    public bool Supports(bool hevc)
     {
-        foreach (string entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+        return hevc ? Encoders.Contains("hevc_nvenc") || Encoders.Contains("libx265")
+                    : Encoders.Contains("h264_nvenc") || Encoders.Contains("libx264");
+    }
+
+    public Tools(string folder = null, CancellationToken token = default(CancellationToken))
+    {
+        bool hasFF = false, hasProbe = false;
+        var search = folder == null ? (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')
+                                    : new[] { folder };
+        foreach (string entry in search)
         {
+            token.ThrowIfCancellationRequested();
             string dir = entry.Trim().Trim('"');
-            if (!IsLocal(dir)) continue;
+            if (!IsLocal(dir) || dir.IndexOfAny(Path.GetInvalidPathChars()) >= 0) continue;
             string ff = Path.Combine(dir, "ffmpeg.exe"), probe = Path.Combine(dir, "ffprobe.exe");
-            if (!File.Exists(ff) || !File.Exists(probe)) continue;
+            bool foundFF = File.Exists(ff), foundProbe = File.Exists(probe);
+            hasFF |= foundFF;
+            hasProbe |= foundProbe;
+            if (!foundFF || !foundProbe) continue;
             Ffmpeg = Path.GetFullPath(ff); Ffprobe = Path.GetFullPath(probe);
+            CheckInstallation(token);
             return;
         }
-        throw new FileNotFoundException("Добавьте каталог с ffmpeg.exe и ffprobe.exe в PATH и перезапустите программу.");
+        string reason = hasFF && hasProbe ? "FFmpeg и FFprobe находятся в разных папках."
+            : hasFF ? "Не найден ffprobe.exe для анализа видео."
+            : hasProbe ? "Не найден ffmpeg.exe для сжатия видео."
+            : "Не найдены ffmpeg.exe и ffprobe.exe.";
+        throw new FileNotFoundException(reason, new Exception(folder == null
+            ? "Проверены локальные папки из PATH. Оба файла нужны в одной папке." : folder));
+    }
+
+    static string Entry(string line)
+    {
+        string[] columns = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        return columns.Length >= 2 ? columns[1] : "";
+    }
+
+    void CheckInstallation(CancellationToken token)
+    {
+        string exe = Ffprobe;
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            timeout.CancelAfter(10000);
+            try
+            {
+                bool probe = false;
+                Run(exe, new[] { "-version" }, timeout.Token,
+                    line => probe |= line.StartsWith("ffprobe version ", StringComparison.OrdinalIgnoreCase),
+                    "Не удалось запустить ffprobe.exe.");
+                if (!probe) throw new InvalidDataException("Файл ffprobe.exe не распознан как FFprobe.");
+
+                exe = Ffmpeg;
+                Run(exe, new[] { "-hide_banner", "-encoders" }, timeout.Token,
+                    line => Encoders.Add(Entry(line)), "Не удалось получить список кодировщиков FFmpeg.");
+                if (!Supports(true) && !Supports(false))
+                    throw new InvalidDataException("В FFmpeg нет подходящих кодировщиков H.264 или HEVC.");
+                bool mp4 = false;
+                Run(exe, new[] { "-hide_banner", "-muxers" }, timeout.Token,
+                    line => mp4 |= Entry(line) == "mp4", "Не удалось проверить форматы FFmpeg.");
+                if (!mp4) throw new InvalidDataException("Эта сборка FFmpeg не умеет записывать MP4.");
+                // Exercise the actual filters and timestamp options without accessing user files.
+                Run(exe, new[] { "-hide_banner", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                    "color=c=black:s=32x32:r=30", "-frames:v", "1", "-vf", "fps=30,scale=16:16,setsar=1",
+                    "-enc_time_base:v", "demux", "-fps_mode", "passthrough", "-f", "null", "NUL" },
+                    timeout.Token, null, "FFmpeg не поддерживает нужные параметры обработки видео.");
+            }
+            catch (OperationCanceledException)
+            {
+                token.ThrowIfCancellationRequested();
+                throw new TimeoutException("Проверка " + Path.GetFileName(exe) + " заняла больше 10 секунд.",
+                                           new Exception(exe));
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                throw new InvalidDataException("Windows не смогла запустить " + Path.GetFileName(exe) + ".",
+                                               new Exception(exe + "\r\n" + ex.Message));
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new InvalidDataException(ex.Message, new Exception(exe + "\r\n" + ex.GetBaseException().Message));
+            }
+        }
     }
 
     public static bool IsLocal(string path)
@@ -86,6 +160,8 @@ sealed class Tools
                 finally { child.WaitForExit(); }
             }
             token.ThrowIfCancellationRequested();
+            if (child.ExitCode == unchecked((int)0xC0000135))
+                error = "Для запуска " + Path.GetFileName(exe) + " не хватает библиотеки DLL. Восстановите полный комплект FFmpeg.";
             if (child.ExitCode != 0)
                 throw new InvalidDataException(error, new Exception(Path.GetFileName(exe) + " (" +
                     child.ExitCode + ")\r\n" + log.ToString().Trim()));
