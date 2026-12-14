@@ -169,7 +169,7 @@ sealed class MainForm : Form
         {
             var values = File.ReadAllLines(settings);
             long value;
-            if (values.Length == 2 && Int64.TryParse(values[0], out value) && value > 0 &&
+            if (values.Length == 2 && Int64.TryParse(values[0], NumberStyles.None, CultureInfo.InvariantCulture, out value) && value > 0 &&
                 (values[1] == "hevc" || values[1] == "h264"))
             { lastLimit = value; useHevc = values[1] == "hevc"; }
         }
@@ -182,7 +182,7 @@ sealed class MainForm : Form
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(settings));
-            File.WriteAllLines(settings, new[] { lastLimit.ToString(), useHevc ? "hevc" : "h264" });
+            File.WriteAllLines(settings, new[] { lastLimit.ToString(CultureInfo.InvariantCulture), useHevc ? "hevc" : "h264" });
         }
         catch (Exception) { /* A read-only profile must not block compression. */ }
     }
@@ -265,11 +265,13 @@ sealed class MainForm : Form
         name.Text = Path.GetFileName(media.Path);
         tips.SetToolTip(name, media.Path);
         var time = TimeSpan.FromSeconds(media.Duration);
-        metadata.Text = String.Format("{0:0.##} МБ · {1}:{2:00} · {3:0}×{4:0} · {5:0.##} fps",
-            media.Size / 1e6, (int)time.TotalMinutes, time.Seconds, media.DisplayWidth, media.DisplayHeight, media.Fps);
+        string duration = time.TotalHours < 1 ? String.Format("{0}:{1:00}", time.Minutes, time.Seconds)
+            : String.Format("{0}:{1:00}:{2:00}", (long)time.TotalHours, time.Minutes, time.Seconds);
+        metadata.Text = String.Format("{0:0.##} МБ · {1} · {2:0}×{3:0} · {4:0.##} fps",
+            media.Size / 1e6, duration, media.DisplayWidth, media.DisplayHeight, media.Fps);
         tips.SetToolTip(metadata, metadata.Text);
         limit.Text = ((lastLimit > 0 && lastLimit < media.Size ? lastLimit : media.Size / 2) /
-                      1000000m).ToString("0.######");
+                      1000000m).ToString("0.######", CultureInfo.GetCultureInfo("ru-RU"));
         RefreshPlan();
         limit.SelectAll();
         limit.Focus();
@@ -345,8 +347,9 @@ sealed class MainForm : Form
     {
         if (cancel != null) { Stop(); return; }
         if (plan == null) return;
+        Plan selected = plan;
         string folder = Destination();
-        if (folder == null) return;
+        if (folder == null || plan != selected || cancel != null || IsDisposed) return;
         ResetResult();
         SaveSettings();
         job = new CompressionJob(tools, encoder);
@@ -361,7 +364,9 @@ sealed class MainForm : Form
             catch (InvalidDataException ex)
             {
                 token.ThrowIfCancellationRequested();
-                if (MessageBox.Show(this, ex.Message + "\r\n\r\nИспользовать " + plan.Encoder(true) +
+                string reason = ex.InnerException == null ? "" : "\r\n" + ex.InnerException.Message;
+                if (reason.Length > 500) reason = reason.Substring(0, 500) + "…";
+                if (MessageBox.Show(this, ex.Message + reason + "\r\n\r\nИспользовать " + plan.Encoder(true) +
                     " на процессоре? Это может занять больше времени.", Text,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 { Fail(ex); return; }

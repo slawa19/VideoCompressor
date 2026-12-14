@@ -69,7 +69,8 @@ sealed class EncoderRunner
             if (split < 0) return;
             string key = line.Substring(0, split), value = line.Substring(split + 1).Trim();
             long us;
-            if (key == "out_time_us" && Int64.TryParse(value, out us)) elapsed = Math.Max(0, us / 1e6);
+            if (key == "out_time_us" && Int64.TryParse(value, NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out us)) elapsed = Math.Max(0, us / 1e6);
             if (key == "speed") Double.TryParse(value.TrimEnd('x'), NumberStyles.Float,
                                                 CultureInfo.InvariantCulture, out speed);
             if (key != "progress") return;

@@ -33,6 +33,7 @@ static class MediaProbe
         public int @default { get; set; }
         public string rotation { get; set; }
         public string rotate { get; set; }
+        public string DURATION { get; set; }
         public string side_data_type { get; set; }
         public string displaymatrix { get; set; }
     }
@@ -69,7 +70,7 @@ static class MediaProbe
         var args = new[] { "-v","error","-show_entries",
             "format=duration,format_name:chapter=id:stream=index,codec_type,codec_name,width,height,pix_fmt," +
             "color_transfer,field_order,duration,start_time,avg_frame_rate,nb_frames,sample_aspect_ratio," +
-            "bit_rate,sample_rate,channels:stream_tags=rotate:stream_disposition=attached_pic,default:stream_side_data=rotation,side_data_type,displaymatrix",
+            "bit_rate,sample_rate,channels:stream_tags=rotate,DURATION:stream_disposition=attached_pic,default:stream_side_data=rotation,side_data_type,displaymatrix",
             "-of","json" }.Concat(Tools.LocalOnly).Concat(new[] {file.FullName});
         var json = new StringBuilder();
         Tools.Run(tools.Ffprobe, args, token, line => {
@@ -95,11 +96,24 @@ static class MediaProbe
         return pair.Length == 2 && Number(pair[1]) > 0 ? Number(pair[0]) / Number(pair[1]) : 0;
     }
 
+    static double TrackDuration(Track stream)
+    {
+        double seconds = Number(stream.duration);
+        if (seconds > 0) return seconds;
+        // Matroska written by FFmpeg stores the end timestamp, including a possible track offset.
+        if (stream.tags == null || String.IsNullOrEmpty(stream.tags.DURATION)) return 0;
+        var parts = stream.tags.DURATION.Split(':');
+        if (parts.Length != 3) return 0;
+        double h = Number(parts[0], -1), m = Number(parts[1], -1), s = Number(parts[2], -1);
+        if (h < 0 || h > 1000000 || m < 0 || m >= 60 || s < 0 || s >= 60) return 0;
+        return Math.Max(0, h * 3600 + m * 60 + s - Number(stream.start_time));
+    }
+
     static int Rotation(Track v)
     {
         var matrix = v.side_data_list.FirstOrDefault(s => s.side_data_type == "Display Matrix");
         string value = matrix != null ? matrix.rotation : v.tags == null ? null : v.tags.rotate;
-        double deg = Number(value, matrix == null && value == null ? 0 : -1);
+        double deg = matrix == null && String.IsNullOrWhiteSpace(value) ? 0 : Number(value, -1);
         if (deg % 90 != 0 || Math.Abs(deg) > 360)
             throw new InvalidDataException("Нестандартный поворот кадра не поддерживается.");
         if (matrix != null && matrix.displaymatrix != null)
@@ -139,7 +153,7 @@ static class MediaProbe
             VideoIndex = v.index, Codec = v.codec_name, PixelFormat = v.pix_fmt,
             Width = v.width, Height = v.height, Rotation = Rotation(v),
             Sar = Ratio(v.sample_aspect_ratio), Fps = Ratio(v.avg_frame_rate),
-            VideoDuration = Number(v.duration), Frames = (long)Number(v.nb_frames), Format = data.format.format_name,
+            VideoDuration = TrackDuration(v), Frames = (long)Number(v.nb_frames), Format = data.format.format_name,
             Skipped = tracks.Length > (a == null ? 1 : 2) || (data.chapters != null && data.chapters.Length > 0)
         };
         if (m.Sar <= 0) m.Sar = 1;
@@ -147,7 +161,7 @@ static class MediaProbe
         {
             m.AudioIndex = a.index; m.AudioRate = (long)Number(a.bit_rate);
             m.Channels = a.channels; m.AudioCodec = a.codec_name;
-            m.SampleRate = (int)Number(a.sample_rate); m.AudioDuration = Number(a.duration);
+            m.SampleRate = (int)Number(a.sample_rate); m.AudioDuration = TrackDuration(a);
         }
 
         double startV = Number(v.start_time), startA = a == null ? startV : Number(a.start_time, startV);
@@ -156,7 +170,7 @@ static class MediaProbe
         m.Duration = known ? span : Number(data.format.duration);
         if (m.Duration <= 0 || m.Duration > TimeSpan.MaxValue.TotalSeconds || m.Duration + 0.5 < span)
             throw new InvalidDataException("Не удалось надёжно определить длительность видео.");
-        if (m.Fps <= 0 && m.VideoDuration > 0) m.Fps = Number(v.nb_frames) / m.VideoDuration;
+        if (m.Fps <= 0) m.Fps = m.Frames / (m.VideoDuration > 0 ? m.VideoDuration : m.Duration);
         if (m.Fps <= 0 || Double.IsInfinity(m.Fps))
             throw new InvalidDataException("Не удалось определить частоту кадров.");
         return m;
@@ -178,6 +192,19 @@ static class MediaProbe
                 output.Channels != (source.Channels == 1 ? 1 : 2)) ||
             !Matches(source.Duration, output.Duration) || !Matches(source.VideoDuration, output.VideoDuration) ||
             !Matches(source.AudioDuration, output.AudioDuration))
-            throw new InvalidDataException("Результат не прошёл проверку формата, дорожек или длительности.");
+        {
+            string diagnostic = String.Format(CultureInfo.InvariantCulture,
+                "Ожидалось: MP4, {0} {1}×{2}, SAR 1:1, без поворота, 4:2:0, {3}.\r\n" +
+                "Получено: {4} байт, {5}, {6} {7}×{8}, SAR {9}, поворот {10}°, {11}, звук {12}, каналов {13}, лишние дорожки или главы: {14}.\r\n" +
+                "Длительность в секундах (исходник → результат)\r\n" +
+                "Файл: {15:0.###} → {16:0.###}\r\nВидео: {17:0.###} → {18:0.###}\r\nЗвук: {19:0.###} → {20:0.###}",
+                plan.Hevc ? "HEVC" : "H.264", plan.Width, plan.Height,
+                plan.Audio == 0 ? "без звука" : source.Channels == 1 ? "AAC моно" : "AAC стерео",
+                output.Size, output.Format, output.Codec, output.Width, output.Height, output.Sar, output.Rotation,
+                output.PixelFormat, output.AudioCodec ?? "нет", output.Channels, output.Skipped ? "да" : "нет",
+                source.Duration, output.Duration, source.VideoDuration, output.VideoDuration,
+                source.AudioDuration, output.AudioDuration);
+            throw new InvalidDataException("Результат не прошёл проверку. Файл не сохранён.", new Exception(diagnostic));
+        }
     }
 }

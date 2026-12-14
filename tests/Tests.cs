@@ -37,18 +37,37 @@ static class Tests
         Reject(() => CompressionPlanner.Create(m, 1000, true));
         Check(CompressionPlanner.Retry(m, p, p.Limit + 1).Video < p.Video, "retry");
         Reject(() => CompressionPlanner.Retry(m, p, p.Limit));
+        Check(!CompressionJob.NeedsRetry(p.Limit, p.Limit, 1), "exact size");
+        Check(CompressionJob.NeedsRetry(p.Limit + 1, p.Limit, 1), "one byte over");
+        Check(!CompressionJob.NeedsRetry(p.Limit, p.Limit, 2), "second exact size");
+        Reject(() => CompressionJob.NeedsRetry(p.Limit + 1, p.Limit, 2));
         var shortClip = new Media { Height = 1080, Width = 1920, Size = 4000000, Fps = 30, Duration = 10 };
         Check(CompressionPlanner.Create(shortClip, 1600000, true).Video == 1152000, "short reserve");
+        shortClip.Size = 500000000; shortClip.Duration = 1;
+        var capped = CompressionPlanner.Create(shortClip, 300000000, true);
+        var large = EncoderRunner.Arguments(shortClip, capped, false, "file");
+        Check(capped.Video == 1000000000 && large.Contains("1500000000") && large.Contains("2000000000"), "VBV cap");
+        Check(CompressionPlanner.Retry(shortClip, capped, capped.Limit + 1).Video < capped.Video, "VBV retry");
         var result = new Media { Format = "mov,mp4", Codec = "hevc", Width = p.Width, Height = p.Height,
             Size = p.Limit, Duration = 624, AudioCodec = "aac", Channels = 2, AudioIndex = 1, PixelFormat = "yuv420p" };
         MediaProbe.Verify(m, p, result);
         result.Duration -= 3;
-        Reject(() => MediaProbe.Verify(m, p, result));
+        try { MediaProbe.Verify(m, p, result); throw new Exception("expected duration mismatch"); }
+        catch (InvalidDataException ex)
+        {
+            Check(ex.InnerException != null && ex.InnerException.Message.Contains("624 → 621"), "verify diagnostics");
+        }
         result.Duration = m.Duration;
         result.Rotation = 90;
         Reject(() => MediaProbe.Verify(m, p, result));
         m.Fps = 60;
-        Check(CompressionPlanner.Create(m, 50000000, true).ReduceFps, "60 fps");
+        var reduced = CompressionPlanner.Create(m, 50000000, true);
+        Check(reduced.ReduceFps, "60 fps");
+        var keep = EncoderRunner.Arguments(m, p, false, "out");
+        var drop = EncoderRunner.Arguments(m, reduced, false, "out");
+        Check(keep.Contains("-n") && keep.Contains("0:0") && keep.Contains("0:1") &&
+              keep.Contains("-enc_time_base:v") && keep.Contains("demux") && keep.Contains("hevc_nvenc"), "NVENC args");
+        Check(!drop.Contains("-enc_time_base:v") && drop.Contains("fps=30,scale=830:466,setsar=1"), "30 fps args");
         m.Rotation = -90;
         Check(CompressionPlanner.Create(m, 50000000, true).Width == 466, "rotation");
         m.AudioRate = 20000;
@@ -69,6 +88,14 @@ static class Tests
         var chosen = MediaProbe.Parse(json);
         Check(chosen.VideoIndex == 1 && chosen.AudioIndex == 3 && chosen.Skipped &&
             chosen.Duration == 10 && chosen.Fps == 24 && chosen.Sar > 1, "streams");
+        string webm = @"{ 'format':{'duration':'10'}, 'streams':[
+          {'index':0,'codec_type':'video','width':720,'height':576,'pix_fmt':'yuv420p',
+           'avg_frame_rate':'0/0','nb_frames':'300','sample_aspect_ratio':'16:15','tags':{'rotate':''}}]}".Replace('\'','"');
+        Check(MediaProbe.Parse(webm).Fps == 30, "fallback FPS");
+        var mkv = MediaProbe.Parse(webm.Replace("\"10\"", "\"120\"")
+            .Replace("\"rotate\":\"\"", "\"rotate\":\"90\",\"DURATION\":\"00:00:10.000000000\""));
+        Check(mkv.Duration == 10 && mkv.Fps == 30 && mkv.DisplayHeight == 768 &&
+              mkv.DisplayWidth == 576, "Matroska tag, SAR before rotation");
         Reject(() => MediaProbe.Parse(json.Replace("yuv420p","yuv420p10le")));
         Reject(() => MediaProbe.Parse(json.Replace("\"pix_fmt\"", "\"color_transfer\":\"smpte2084\",\"pix_fmt\"")));
         Reject(() => MediaProbe.Parse(json.Replace("\"pix_fmt\"", "\"field_order\":\"tt\",\"pix_fmt\"")));

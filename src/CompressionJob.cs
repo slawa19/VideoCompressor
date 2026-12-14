@@ -8,6 +8,7 @@ sealed class CompressionJob
     readonly EncoderRunner encoder;
     readonly object gate = new object();
     bool published;
+    int started;
 
     public CompressionJob(Tools tools, EncoderRunner encoder)
     {
@@ -42,9 +43,18 @@ sealed class CompressionJob
         }
     }
 
+    public static bool NeedsRetry(long size, long limit, int attempt)
+    {
+        if (size <= limit) return false;
+        if (attempt == 1) return true;
+        throw new InvalidDataException("Обе попытки превысили лимит. Увеличьте размер в МБ.");
+    }
+
     public string Run(Media m, Plan plan, string folder, bool cpu, CancellationToken token,
                       IProgress<JobProgress> progress)
     {
+        if (Interlocked.Exchange(ref started, 1) != 0)
+            throw new InvalidOperationException("Задание уже запускалось.");
         for (int attempt = 1; attempt <= 2; attempt++)
         {
             token.ThrowIfCancellationRequested();
@@ -53,6 +63,7 @@ sealed class CompressionJob
             Action<int, string> update = (percent, status) => progress.Report(new JobProgress {
                 Attempt = attempt, Percent = percent, Status = status, Plan = plan
             });
+            Exception failure = null;
             try
             {
                 update(0, "Начало сжатия");
@@ -61,7 +72,7 @@ sealed class CompressionJob
                 update(99, "Проверка результата");
                 Media result = MediaProbe.Read(tools, temp, token);
                 MediaProbe.Verify(m, plan, result);
-                if (result.Size <= plan.Limit)
+                if (!NeedsRetry(result.Size, plan.Limit, attempt))
                 {
                     lock (gate)
                     {
@@ -71,18 +82,24 @@ sealed class CompressionJob
                         return final;
                     }
                 }
-                if (attempt == 2) break;
                 plan = CompressionPlanner.Retry(m, plan, result.Size);
             }
+            catch (Exception ex) { failure = ex; throw; }
             finally
             {
                 if (!published)
                 {
                     try { File.Delete(temp); }
-                    catch (Exception ex) { throw new IOException("Не удалось удалить временный файл " + temp, ex); }
+                    catch (Exception ex)
+                    {
+                        string detail = ex.Message;
+                        if (failure != null)
+                            detail += "\r\n" + failure.Message + "\r\n" + failure.GetBaseException().Message;
+                        throw new IOException("Не удалось удалить временный файл " + temp, new Exception(detail));
+                    }
                 }
             }
         }
-        throw new InvalidDataException("Обе попытки превысили лимит. Увеличьте размер в МБ.");
+        throw new InvalidOperationException("Исчерпаны попытки сжатия.");
     }
 }

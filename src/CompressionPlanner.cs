@@ -22,8 +22,8 @@ sealed class Plan
 
     public string Describe(Media m, bool cpu)
     {
-        return String.Format("{0}×{1}   ·   {2:0.##} fps   ·   {3}{4} кбит/с   ·   {5}",
-            Width, Height, ReduceFps ? 30 : m.Fps, Video / 1000,
+        return String.Format("{0}×{1}   ·   {2} fps   ·   {3}{4} кбит/с   ·   {5}",
+            Width, Height, m.Fps.ToString("0.##") + (ReduceFps ? " → 30" : ""), Video / 1000,
             Audio == 0 ? "" : " + " + Audio / 1000, Encoder(cpu));
     }
 }
@@ -82,6 +82,8 @@ static class CompressionPlanner
                                          4096 / Math.Max(w, h)));
         double pixels = video / (hevc ? 0.045 : 0.065);
         double edge = Math.Min(w, h);
+        if (edge >= 240 && Even(edge * max) < 240)
+            throw new InvalidDataException("Слишком вытянутый кадр для допустимых размеров видео.");
         double scale = edge < 240 ? max : Math.Min(max, Math.Sqrt(pixels / (m.Fps * w * h)));
         bool reduce = false;
         if (edge >= 240 && edge * scale < 480 && m.Fps > 30)
