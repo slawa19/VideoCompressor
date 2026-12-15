@@ -1,50 +1,54 @@
-# Video Compressor
+<p align="center">
+  <img src="docs/images/icon.png" alt="" width="80" height="80">
+</p>
+<h1 align="center">Video Compressor</h1>
+<p align="center"><strong>Fit a video under an upload limit without cutting it short.</strong></p>
+<p align="center">Windows 11 x64 · Portable EXE · NVIDIA NVENC or CPU · English &amp; Russian</p>
 
-Проект портативной утилиты для Windows 11 x64. Пользователь выбирает видео, задаёт максимальный размер в МБ и нажимает «Сжать». Программа рассчитывает битрейт, разрешение и при необходимости частоту кадров. Исходник остаётся на месте.
+<p align="center">
+  <img src="docs/images/video-compressor.png" alt="Video Compressor planning an H.264 video under 3.2 MB at 972 × 546 and 29.97 fps" width="564">
+</p>
 
-**Версия 0.1.2 · 14 декабря 2026 г.** Портативная сборка для Windows 11 x64. Переносите один `VideoCompressor.exe` в любую локальную папку. Значок встроен. Папка проекта и средства разработки не нужны.
+Drop in a video, type the maximum size in MB and click **Compress**. The app calculates video and audio bitrates, scales the picture and, when useful, reduces the frame rate. Everything runs locally. Your original stays untouched.
 
-## Первый запуск
+## Get started
 
-На компьютере нужны .NET Framework 4.8.1 и FFmpeg с FFprobe. Проверена сборка FFmpeg 9.0.1 на RTX 3060. Программа сама проверяет инструменты и не меняет системные настройки.
+1. On Windows 11 x64, install a [Windows build of FFmpeg](https://ffmpeg.org/download.html) with `ffmpeg.exe` and `ffprobe.exe` in the same `bin` folder. Skip this step if both tools are already on your `PATH`.
+2. Download the [source ZIP](https://github.com/slawa19/VideoCompressor/archive/refs/heads/main.zip), extract it and open PowerShell in the folder containing `build.ps1`. Run `.\build.ps1` to build version **0.1.3** with the Windows .NET Framework compiler. No NuGet packages or Visual Studio installation are required.
+3. Launch `bin\VideoCompressor.exe`. You can copy this one file to any local folder on a machine with the prerequisites. If prompted, click **Choose folder…** and select the FFmpeg `bin` folder.
 
-- Если FFmpeg уже доступен через PATH, открывайте видео сразу.
-- Если программа не нашла инструменты, нажмите «Указать папку…» и выберите доверенную локальную папку `bin`, где вместе находятся `ffmpeg.exe` и `ffprobe.exe`. Выбор действует до закрытия приложения.
-- Если инструментов нет или не хватает DLL, скачайте полную сборку для Windows x64 по ссылке на [странице FFmpeg](https://ffmpeg.org/download.html), распакуйте архив целиком и укажите папку `bin`. Не скачивайте отдельные DLL. Чтобы программа находила инструменты при каждом запуске, добавьте эту папку в PATH и откройте программу заново.
-- Если окно вообще не открывается из-за ошибки среды .NET, установите или восстановите [.NET Framework 4.8.1](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server). Windows загружает среду до запуска кода программы.
+The app uses [.NET Framework 4.8.1](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server). The reference setup is Windows 11 x64, FFmpeg 9.0.1 and an NVIDIA RTX 3060. [Troubleshoot startup](docs/002.md).
 
-## Как пользоваться
+## Compress a video
 
-1. Запустите `VideoCompressor.exe`. Перетащите один локальный файл MP4, MOV, MKV или WebM в окно или на значок программы.
-2. Укажите лимит в десятичных МБ. Можно вводить дробные значения с точкой или запятой. По умолчанию выбран HEVC. Если важна совместимость с плеерами получателя, выберите H.264.
-3. Нажмите «Сжать». Готовый MP4 появится рядом с оригиналом с окончанием `_compressed`. При совпадении имени программа добавит номер. Если папка закрыта для записи, можно выбрать другую.
+- Drag one local **MP4, MOV, MKV or WebM** onto the window or the EXE. Use **EN** or **RU** in the top right to switch languages.
+- Enter the upload limit. **1 MB = 1,000,000 bytes**. Both `12.5` and `12,5` work. If the file already fits, the app leaves it alone.
+- Choose **HEVC** for compression efficiency or **H.264** for wider playback support. Review the proposed resolution, frame rate and bitrates. If NVENC is unavailable, the app can offer a CPU encoder for the same codec.
+- Click **Compress**. The app checks the output and retries once from the source if needed. It saves a complete MP4 within the limit or explains why it could not. Use **Open folder** to find `name_compressed.mp4`. Existing files keep their names.
 
-Программа работает локально. Последний лимит и кодек записывает в `%LOCALAPPDATA%\VideoCompressor\preferences.txt`. При недоступном NVENC предлагает кодирование на CPU. Из нескольких аудиодорожек остаётся одна, многоканальный звук сводится в стерео. Субтитры и главы не копируются. Поддерживается 8-битное прогрессивное SDR-видео.
+Only the size limit, codec and language are saved in `%LOCALAPPDATA%\VideoCompressor\preferences.txt`. The app has no telemetry or upload step.
 
-## Сборка и проверка
+### What changes in the output?
 
-Из каталога репозитория в PowerShell с системным компилятором .NET Framework выполните нужную команду.
+The app accepts progressive 8-bit SDR video. It keeps one video stream and up to one AAC audio track, downmixing multichannel sound to stereo. Extra tracks, subtitles, chapters and attachments are omitted. HDR, 10-bit and interlaced inputs are unsupported. You can pick another output folder if the source folder is read-only.
+
+## Tests
+
+Run these commands from the repository root in PowerShell.
 
 ```powershell
-.\build.ps1
 .\build.ps1 -Test
-.\build.ps1 -Integration 'D:\Video\sample.mp4'
+.\build.ps1 -Integration 'D:\Video\sample.mp4' -Preview "$env:TEMP\vc"
+.\bin\Tests.exe 'input=D:\Video\small.mp4' --cpu
 ```
 
-Результат сборки — `bin\VideoCompressor.exe`. Для интеграционного теста нужен достаточно большой SDR-ролик и рабочий NVENC обоих форматов. Тест использует временную копию и проверяет оба результата полным декодированием. Параметр `-Preview` с абсолютным префиксом файлов дополнительно запускает скрытый тест окна и сохраняет три снимка. Отдельно можно запустить `bin\Tests.exe "input=D:\Video\small.mp4" --cpu`.
+The integration run needs a sufficiently large SDR clip and both NVENC codecs. It works on a temporary copy and decodes both outputs in full. The optional `-Preview` prefix also runs a hidden window test and saves screenshots. The last command exercises software encoding.
 
-## Документация
+## Project notes
 
-| Документ | Содержание |
-|---|---|
-| [Спецификация 001](docs/001.md) | Сценарий, ограничения, расчёт размера и критерии приёмки |
-| [Проверка компонентов 002](docs/002.md) | Перенос EXE, диагностика и выбор папки FFmpeg |
-| [Архитектура](docs/architecture.md) | Выбор стека, запуск FFmpeg и FFprobe, отмена и сохранение |
-| [Два независимых ревью](docs/review-001.md) | Что предложили Carbon и Fable, какие решения приняты и почему |
-| [Проверки на RTX 3060](docs/checks-001.md) | Доступные инструменты, тест NVENC, превышение лимита и повтор |
-| [Испытания версии 0.1.0](docs/tests-001.md) | Результаты на реальных роликах, ограничения проверки |
-| [Ревью реализации](docs/code-review-001.md) | Замечания Carbon и Fable к коду, проверка и исправления |
-
-## Что означает лимит
-
-1 МБ равен 1 000 000 байт. Готовый MP4 появляется только после проверки размера, потоков и длительности. Если даже повторная попытка не помещается, пользователь получает объяснение и может увеличить лимит. Обрезать видео или выдавать превышение за успех нельзя.
+| Design | Evidence |
+| --- | --- |
+| [001 · File size and quality](docs/001.md) | [Sizing experiments on RTX 3060](docs/checks-001.md) |
+| [002 · Startup checks](docs/002.md) | [Integration results](docs/tests-001.md) |
+| [003 · Interface languages](docs/003.md) | [Specification review](docs/review-001.md) |
+| [Architecture and FFmpeg commands](docs/architecture.md) | [Implementation review](docs/code-review-001.md) |

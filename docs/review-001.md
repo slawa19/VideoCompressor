@@ -1,31 +1,31 @@
-# Решения по независимым ревью 001
+# 001 · Specification review decisions
 
-14 декабря 2026 г. Два отдельных запуска локального OpenCode 2.5.1 через OpenRouter. Рецензенты получили один и тот же текст запроса и оба документа из [2507728](https://github.com/slawa19/VideoCompressor/commit/25077283603f49afd4b104cee8801ba2eb8e3030). Сессии изолированы друг от друга, без доступа к инструментам. Хеш SHA-256 сообщения совпал. Обе модели завершили ответы самостоятельно с причиной stop.
+**December 14, 2026.** Two independent local OpenCode 2.5.1 sessions through OpenRouter received the same prompt and both documents from [2507728](https://github.com/slawa19/VideoCompressor/commit/25077283603f49afd4b104cee8801ba2eb8e3030). They had no tools or access to each other. SHA-256 matched for the full messages. Both responses ended normally with `stop`.
 
-| Рецензент | Модель | Оценка и главные предложения |
-|---|---|---|
-| Carbon | google/gemini-4-carbon | Поддержал WinForms и штатный компилятор при уточнении ограничений. Потребовал исправить резерв, конфликт правил AAC, границы размеров, поиск программ и режим частоты кадров |
-| Fable | anthropic/claude-fable-5.2 | Поддержал Framework и пять компонентов. Рекомендовал современный компилятор при наличии SDK, плавный выбор разрешения, проверку VFR, более строгий повтор, подсказку о совместимости HEVC и проверку цвета |
+| Reviewer | Assessment |
+| --- | --- |
+| Carbon · `google/gemini-4-carbon` | Supported WinForms and the system compiler subject to constraints. Flagged reserve, conflicting AAC rules, dimension limits, executable discovery and frame rate handling. |
+| Fable · `anthropic/claude-fable-5.2` | Supported .NET Framework and the five core components. Suggested a modern compiler if available, continuous scaling, VFR tests, a stricter retry, HEVC compatibility guidance and color checks. |
 
-Оба заключения условно положительные. Внешнее ревью не заменяет решения владельца о начале разработки. Ниже приведена инженерная оценка предложений с учётом [локальных проверок](checks-001.md).
+Both assessments were conditional. The project owner retained approval of implementation. The following decisions reflect the reviews and [local experiments](checks-001.md).
 
-## Что меняем
+## Adopted changes
 
-| Вопрос | Решение и основание |
-|---|---|
-| Сборка и архитектура | Оставить один EXE, пять компонентов и чистый расчёт плана. Начать со штатного C# 5, поскольку SDK отсутствует. Принять встроенный манифест системного DPI от Carbon и тестируемое построение аргументов от Fable. Не обещать поддержку любых длинных путей только по наличию манифеста |
-| Резерв | Оба отметили расходы MP4 при малом бюджете, оценки у них расходятся. Ввести нижнюю границу резерва, не складывать все оценки с 3%. Проверить её на длинных и коротких входах. Исправить округление примера до 621 794 бит/с |
-| Повтор | Carbon предложил оценивать прочие расходы по выходному video.bit_rate, Fable — ограничить пики через VBV. Поле битрейта может быть оценочным, а VBV не охватывает весь MP4. Пока достаточно расчётного звука и запаса 10% при повторе. В тесте H.264 при прежнем запасе 3% второй файл вырос. Решает проверка закрытого файла |
-| Разрешение | Оба заметили резкий переход от 480 к 360. Принять плавную формулу Fable с ограничением площади и чётными сторонами вниз. Для примера HEVC получаем 830×466. Проверить читаемость текста и движение. Большее число пикселей само по себе не доказывает лучшего качества |
-| Аудио | Принять приоритет минимума AAC над низким входным битрейтом от Carbon. Уточнить выбор каналов и долю бюджета. Не превращать стерео в моно автоматически ради ещё нескольких килобит |
-| Длительность и файлы | Взять интервалы выбранных потоков по Carbon и ограничить допуск сверху по Fable. На двухчасовой записи прежний допуск разрешал потерять 72 секунды. Ограничить PATH и протоколы, проверять коллизии и оба уровня копируемых тегов |
-| Интерфейс | Последний допустимый лимит, затем половина исходного размера. Подсказки до нажатия, отдельный этап завершения. Оставить HEVC по умолчанию из исходного проекта с явным предупреждением. H.264 доступен в один клик |
+| Question | Decision |
+| --- | --- |
+| Build | Keep one EXE and a pure planner. The available compiler supports C# 5 and no SDK was installed. Embed a system-DPI manifest and make argument generation testable. A manifest alone cannot guarantee long-path support. |
+| Reserve | Both flagged MP4 overhead. Use a floor on the reserve to avoid counting overhead twice. Test long and short inputs. Correct the example budget to 621,794 bps. |
+| Retry | Carbon proposed deriving overhead from `video.bit_rate`, which may be estimated. Fable proposed limiting peaks with VBV, which does not cover the whole MP4. Keep an audio estimate, 10% retry headroom and a final byte check. At 3% the H.264 retry grew. |
+| Resolution | Replace the jump from 480 to 360 with Fable's continuous scaling, bounded area and even dimensions rounded down. The HEVC example gives 830 × 466. Evaluate text and motion independently of pixel count. |
+| Audio | Accept Carbon's AAC minimum for low-rate sources. Clarify channel selection and budget share. Keep stereo when available. |
+| Duration and files | Use Carbon's selected track spans and Fable's capped tolerance. The previous rule allowed 72 seconds of loss over two hours. Limit executable discovery and protocols, check collisions and strip both global and stream tags. |
+| Interface | Reuse the last applicable limit or half the input size. Preview settings and show a finalization stage. Keep HEVC as default with a compatibility hint and make H.264 one click away. |
 
-## Что проверять после согласования
+## Follow-up decisions
 
-- **VFR.** Опасение Carbon о безусловном конфликте фильтра fps и passthrough преувеличено. Режим вывода получает метки после фильтра. Для обычного входа оставляем исходные метки, для снижения частоты применяем один fps=30. На записях телефона проверим синхронность, размер и дубли меток до решения о принудительном CFR.
-- **Цвет.** Сохранять известные параметры. Не угадывать BT.709 по высоте кадра. 10-битное SDR оба предложили принимать, но без проверки преобразования и распознавания HDR границы версии сохраняем.
-- **Ускорение.** Carbon предложил порог выигрыша CUDA 20%, Fable — сравнение трёх вариантов с порогом 1,5×. Пока один путь, затем короткое сравнение на 1080p и 4K. Не усложнять обработку поворота и отмены до воспроизводимого выигрыша.
-- **Качество.** Сравнить стандартный режим и вариант с анализом следующих кадров. Выбрать одну настройку по точности размера, скорости, движению и мелкому тексту. Не перебирать параметры для каждого файла. Пороговые значения NVENC из рецензий не считать измеренными характеристиками карты.
+- **VFR.** A filter can supply new timestamps to passthrough mode. Keep original timestamps by default and use a single `fps=30` filter for reductions. Check phone footage for sync, size and duplicate timestamps before imposing constant fps.
+- **Color.** Preserve known tags. Do not infer BT.709 from height. Both reviewers suggested accepting 10-bit SDR. Defer it until conversion and HDR detection are verified.
+- **Acceleration.** Carbon suggested a 20% speed gain threshold, Fable a three-way comparison with a 1.5× threshold. Start with one path. Measure real 1080p and 4K clips before complicating rotation and cancellation.
+- **Quality.** Compare the default with look-ahead for size, speed, motion and text. Choose one preset. Treat suggested NVENC thresholds as estimates.
 
-Отложены Job Objects, анализ пакетов, VMAF, ранняя остановка по прогнозу, дополнительный проход ради заполнения лимита и тональная компрессия HDR. При аварийном уничтожении приложения возможен оставшийся процесс или временный файл. Штатные отмена и закрытие входят в обязательную приёмку.
+Deferred features include Windows Job Objects, packet analysis, VMAF, predictive stopping, an extra pass to fill unused space and HDR tone mapping. A forced process termination can leave a child process or partial file behind. Normal cancellation and closing must clean up.

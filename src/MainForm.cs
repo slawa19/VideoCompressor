@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Video Compressor")]
-[assembly: System.Reflection.AssemblyVersion("0.1.2.0")]
+[assembly: System.Reflection.AssemblyVersion("0.1.3.0")]
 
 sealed class MainForm : Form
 {
@@ -25,6 +25,9 @@ sealed class MainForm : Form
     readonly float scale;
     readonly Panel drop, bar, fill;
     readonly Label name, metadata, summary, note, status, hint;
+    readonly Label heading, sizeLabel, codecLabel, unit, unitHint;
+    readonly Panel languages;
+    readonly Button english, russian;
     readonly Button choose, hevc, avc, action, reveal, details;
     readonly TextBox limit;
     readonly ToolTip tips = new ToolTip();
@@ -40,6 +43,10 @@ sealed class MainForm : Form
     long lastLimit;
     bool useHevc = true, closing;
     string output, diagnostic;
+    string setupFolder;
+    long outputBytes;
+    Plan outputPlan;
+    bool outputCpu;
 
     [STAThread]
     static void Main(string[] args)
@@ -84,6 +91,7 @@ sealed class MainForm : Form
     {
         pendingFiles = files;
         if (settingsFile != null) settings = settingsFile;
+        ReadSettings();
         AutoScaleMode = AutoScaleMode.None;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
         Text = "Video Compressor";
@@ -105,35 +113,40 @@ sealed class MainForm : Form
             Stop();
         };
 
-        Caption(this, "Сжатие видео", 26, 17, 350, 40, 18, Ink, true);
-        Caption(this, "MP4", 484, 23, 46, 28, 11, Muted, true).TextAlign = ContentAlignment.MiddleRight;
+        heading = Caption(this, Lang.Heading, 26, 17, 350, 40, 18, Ink, true);
+        languages = Place(this, new Panel(), 440, 22, 90, 31);
+        english = Btn(languages, "EN", 0, 0, 45, 31, (s, e) => SetLanguage("en"));
+        russian = Btn(languages, "RU", 45, 0, 45, 31, (s, e) => SetLanguage("ru"));
+        tips.SetToolTip(english, english.AccessibleName = "English");
+        tips.SetToolTip(russian, russian.AccessibleName = "Русский");
+        MarkLanguage();
         drop = Place(this, new Panel { BackColor = Soft }, 28, 72, 502, 92);
         drop.Paint += PaintDrop;
-        name = Caption(drop, "Перетащите видео сюда", 64, 17, 291, 30, 11, Ink, true);
-        metadata = Caption(drop, "MP4, MOV, MKV или WebM", 64, 46, 306, 28, 9, Muted);
-        choose = Btn(drop, "Выбрать файл", 361, 26, 126, 40, Browse);
+        name = Caption(drop, Lang.Drop, 64, 17, 291, 30, 11, Ink, true);
+        metadata = Caption(drop, Lang.Formats, 64, 46, 306, 28, 9, Muted);
+        choose = Btn(drop, Lang.Browse, 361, 26, 126, 40, Browse);
         foreach (Control c in new Control[] {drop, name, metadata})
         {
             c.Cursor = Cursors.Hand;
             c.Click += Browse;
         }
 
-        Caption(this, "Максимальный размер", 28, 181, 211, 27, 10, Ink, true);
-        Caption(this, "Кодек", 256, 181, 270, 27, 10, Ink, true);
+        sizeLabel = Caption(this, Lang.MaxSize, 28, 181, 211, 27, 10, Ink, true);
+        codecLabel = Caption(this, Lang.Codec, 256, 181, 270, 27, 10, Ink, true);
         var box = Place(this, new Panel { BackColor = Color.White }, 28, 214, 206, 44);
         box.Paint += (s, e) => ControlPaint.DrawBorder(e.Graphics, box.ClientRectangle,
                                                       limit.Focused ? Blue : Border, ButtonBorderStyle.Solid);
         limit = Place(box, new TextBox { BorderStyle = BorderStyle.None, ForeColor = Ink, MaxLength = 21,
-            BackColor = Color.White, AccessibleName = "Максимальный размер в МБ" }, 12, 8, 142, 30, 13, true);
+            BackColor = Color.White, AccessibleName = Lang.LimitLabel }, 12, 8, 142, 30, 13, true);
         limit.GotFocus += (s, e) => box.Invalidate();
         limit.LostFocus += (s, e) => box.Invalidate();
         limit.TextChanged += (s, e) => RefreshPlan();
-        Caption(box, "МБ", 161, 7, 40, 30, 10, Muted);
-        tips.SetToolTip(limit, "1 МБ = 1 000 000 байт");
+        unit = Caption(box, Lang.MB, 161, 7, 40, 30, 10, Muted);
+        tips.SetToolTip(limit, Lang.Bytes);
         hevc = Btn(this, "HEVC", 256, 214, 137, 44, (s, e) => SelectCodec(true));
         avc = Btn(this, "H.264", 393, 214, 137, 44, (s, e) => SelectCodec(false));
         hint = Caption(this, "", 256, 260, 286, 23, 8.5f, Muted);
-        Caption(this, "1 МБ = 1 000 000 байт", 28, 260, 215, 23, 8.5f, Muted);
+        unitHint = Caption(this, Lang.Bytes, 28, 260, 215, 23, 8.5f, Muted);
 
         summary = Caption(this, "", 28, 292, 502, 26, 10, Ink, true);
         note = Caption(this, "", 28, 319, 502, 37, 9, Muted);
@@ -141,16 +154,59 @@ sealed class MainForm : Form
         bar = Place(this, new Panel { BackColor = Color.FromArgb(229, 234, 244) }, 28, 362, 502, 5);
         fill = Place(bar, new Panel { BackColor = Blue }, 0, 0, 0, 5);
         status = Caption(this, "", 28, 370, 502, 32, 9.5f, Muted);
-        reveal = Btn(this, "Открыть папку", 28, 407, 165, 42, Reveal);
-        details = Btn(this, "Подробности", 28, 407, 165, 42, (s, e) =>
-            MessageBox.Show(this, diagnostic, "Диагностика", MessageBoxButtons.OK, MessageBoxIcon.Information));
-        action = Btn(this, "Сжать", 348, 407, 182, 42, StartOrCancel);
+        reveal = Btn(this, Lang.ShowFolder, 28, 407, 165, 42, Reveal);
+        details = Btn(this, Lang.Details, 28, 407, 165, 42, (s, e) =>
+            MessageBox.Show(this, diagnostic, Lang.Diagnostics, MessageBoxButtons.OK, MessageBoxIcon.Information));
+        action = Btn(this, Lang.Compress, 348, 407, 182, 42, StartOrCancel);
         action.FlatAppearance.BorderSize = 0;
         action.ForeColor = Color.White;
         AcceptButton = action;
-        ReadSettings();
         SelectCodec(useHevc);
         Shown += (s, e) => CheckStartup(null);
+    }
+
+    void MarkLanguage()
+    {
+        foreach (Button button in new[] { english, russian })
+        {
+            bool selected = button == (Lang.Code == "ru" ? russian : english);
+            button.ForeColor = selected ? Blue : Muted;
+            button.BackColor = selected ? Soft : Color.White;
+            button.FlatAppearance.BorderColor = selected ? Blue : Border;
+            button.AccessibleDescription = selected ? Lang.Selected : "";
+        }
+    }
+
+    void SetLanguage(string code)
+    {
+        if (cancel != null || Lang.Code == code) return;
+        bool completed = reveal.Visible;
+        Lang.Code = code;
+        SaveSettings();
+        MarkLanguage();
+        heading.Text = Lang.Heading;
+        sizeLabel.Text = Lang.MaxSize;
+        codecLabel.Text = Lang.Codec;
+        unit.Text = Lang.MB;
+        unitHint.Text = Lang.Bytes;
+        limit.AccessibleName = Lang.LimitLabel;
+        tips.SetToolTip(limit, Lang.Bytes);
+        choose.Text = Lang.Browse;
+        reveal.Text = Lang.ShowFolder;
+        details.Text = Lang.Details;
+        if (media == null)
+        {
+            name.Text = Lang.Drop;
+            metadata.Text = Lang.Formats;
+        }
+        else
+        {
+            UpdateMetadata();
+            limit.Text = code == "ru" ? limit.Text.Replace('.', ',') : limit.Text.Replace(',', '.');
+        }
+        SelectCodec(useHevc);
+        if (completed) ShowResult();
+        if (recovery != null) CheckStartup(setupFolder);
     }
 
     static void CheckFramework()
@@ -162,13 +218,16 @@ sealed class MainForm : Form
     internal async void CheckStartup(string folder)
     {
         if (cancel != null || tools != null) return;
+        setupFolder = folder;
+        languages.Enabled = false;
         if (recovery != null)
         {
+            Controls.Add(languages);
             recovery.Dispose();
             recovery = null;
             foreach (var control in hiddenDuringSetup) control.Visible = true;
         }
-        status.Text = "Проверка FFmpeg и FFprobe…";
+        status.Text = Lang.CheckingTools;
         cancel = new CancellationTokenSource();
         CancellationToken token = cancel.Token;
         bool frameworkReady = false;
@@ -188,13 +247,12 @@ sealed class MainForm : Form
         {
             cancel.Dispose();
             cancel = null;
+            languages.Enabled = true;
         }
         if (closing) { Close(); return; }
         if (tools == null) return;
         AllowDrop = true;
         SelectCodec(tools.Supports(useHevc) ? useHevc : !useHevc);
-        if (!tools.Supports(!useHevc))
-            note.Text = "В этой сборке FFmpeg доступен только " + (useHevc ? "HEVC." : "H.264.");
         if (pendingFiles != null && pendingFiles.Length > 0) LoadFiles(pendingFiles);
         pendingFiles = null;
     }
@@ -202,27 +260,28 @@ sealed class MainForm : Form
     void ShowRecovery(Exception ex, string folder, bool frameworkReady)
     {
         status.Text = "";
-        hiddenDuringSetup = Controls.Cast<Control>().Where(c => c.Visible).ToArray();
+        hiddenDuringSetup = Controls.Cast<Control>().Where(c => c.Visible && c != languages).ToArray();
         foreach (var control in hiddenDuringSetup) control.Visible = false;
         recovery = Place(this, new Panel { BackColor = Color.White }, 0, 0, 558, 470);
         recovery.BringToFront();
-        Caption(recovery, frameworkReady ? "Проверка FFmpeg" : "Проверка Windows",
-            28, 18, 502, 40, 18, Ink, true);
+        recovery.Controls.Add(languages);
+        Caption(recovery, frameworkReady ? Lang.Setup : Lang.WindowsSetup,
+            28, 18, 395, 40, 18, Ink, true);
         var reason = Place(recovery, new Panel { BackColor = Soft }, 28, 75, 502, 88);
-        Caption(reason, frameworkReady ? ex.Message : "Не удалось загрузить компонент .NET Framework для чтения данных.",
+        Caption(reason, frameworkReady ? ex.Message : Lang.MissingFramework,
             16, 4, 470, 80, 11, Red, true);
         if (frameworkReady)
         {
-            Caption(recovery, "Если FFmpeg уже установлен", 28, 176, 500, 28, 11, Ink, true);
-            Caption(recovery, "Укажите папку bin с файлами ffmpeg.exe и ffprobe.exe из одной сборки. Выбор действует до закрытия программы.",
+            Caption(recovery, Lang.AlreadyInstalled, 28, 176, 500, 28, 11, Ink, true);
+            Caption(recovery, Lang.SelectBin,
                 28, 206, 500, 48, 10, Ink);
-            Caption(recovery, "Если компонентов нет или они повреждены", 28, 262, 500, 28, 11, Ink, true);
-            Caption(recovery, "Скачайте полную сборку для Windows x64 с ffmpeg.org/download.html. Распакуйте архив целиком, включая DLL, и укажите папку bin.",
+            Caption(recovery, Lang.RepairTools, 28, 262, 500, 28, 11, Ink, true);
+            Caption(recovery, Lang.DownloadTools,
                 28, 290, 500, 65, 10, Ink);
-            Caption(recovery, "Для автоматического поиска добавьте bin в PATH и перезапустите приложение.",
+            Caption(recovery, Lang.PathTip,
                 28, 354, 505, 44, 9, Muted);
-            var select = Btn(recovery, "Указать папку…", 358, 407, 172, 42, (s, e) => {
-                using (var picker = new FolderBrowserDialog { Description = "Выберите доверенную папку с ffmpeg.exe и ffprobe.exe",
+            var select = Btn(recovery, Lang.SelectFolder, 358, 407, 172, 42, (s, e) => {
+                using (var picker = new FolderBrowserDialog { Description = Lang.TrustedFolder,
                                                             ShowNewFolderButton = false })
                     if (picker.ShowDialog(this) == DialogResult.OK) CheckStartup(picker.SelectedPath);
             });
@@ -230,11 +289,11 @@ sealed class MainForm : Form
             select.ForeColor = Color.White;
         }
         else
-            Caption(recovery, "Восстановите .NET Framework 4.8.1 через обновления Windows или установщик Microsoft. Затем запустите Video Compressor ещё раз.",
+            Caption(recovery, Lang.RepairFramework,
                 28, 183, 500, 100, 11, Ink);
-        Btn(recovery, "Повторить", 202, 407, 140, 42, (s, e) => CheckStartup(folder));
-        Btn(recovery, "Подробности", 28, 407, 158, 42, (s, e) =>
-            MessageBox.Show(this, ex.GetBaseException().Message, "Диагностика", MessageBoxButtons.OK, MessageBoxIcon.Information));
+        Btn(recovery, Lang.Retry, 202, 407, 140, 42, (s, e) => CheckStartup(folder));
+        Btn(recovery, Lang.Details, 28, 407, 158, 42, (s, e) =>
+            MessageBox.Show(this, ex.GetBaseException().Message, Lang.Diagnostics, MessageBoxButtons.OK, MessageBoxIcon.Information));
     }
 
     void PaintDrop(object sender, PaintEventArgs e)
@@ -252,11 +311,13 @@ sealed class MainForm : Form
 
     void ReadSettings()
     {
+        Lang.Code = Lang.DefaultFor(CultureInfo.CurrentUICulture);
         try
         {
             var values = File.ReadAllLines(settings);
             long value;
-            if (values.Length == 2 && Int64.TryParse(values[0], NumberStyles.None, CultureInfo.InvariantCulture, out value) && value > 0 &&
+            if (values.Length == 3 && (values[2] == "en" || values[2] == "ru")) Lang.Code = values[2];
+            if ((values.Length == 2 || values.Length == 3) && Int64.TryParse(values[0], NumberStyles.None, CultureInfo.InvariantCulture, out value) && value >= 0 &&
                 (values[1] == "hevc" || values[1] == "h264"))
             { lastLimit = value; useHevc = values[1] == "hevc"; }
         }
@@ -265,11 +326,10 @@ sealed class MainForm : Form
 
     void SaveSettings()
     {
-        lastLimit = plan.Limit;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(settings));
-            File.WriteAllLines(settings, new[] { lastLimit.ToString(CultureInfo.InvariantCulture), useHevc ? "hevc" : "h264" });
+            File.WriteAllLines(settings, new[] { lastLimit.ToString(CultureInfo.InvariantCulture), useHevc ? "hevc" : "h264", Lang.Code });
         }
         catch (Exception) { /* A read-only profile must not block compression. */ }
     }
@@ -283,9 +343,9 @@ sealed class MainForm : Form
             b.BackColor = selected ? Soft : Color.White;
             b.ForeColor = selected ? Blue : Muted;
             b.FlatAppearance.BorderColor = selected ? Blue : Border;
-            b.AccessibleDescription = selected ? "Выбран" : "";
+            b.AccessibleDescription = selected ? Lang.Selected : "";
         }
-        hint.Text = useHevc ? "Поддерживается не всеми плеерами" : "Широкая совместимость";
+        hint.Text = useHevc ? Lang.HevcHint : Lang.AvcHint;
         RefreshPlan();
     }
 
@@ -303,8 +363,10 @@ sealed class MainForm : Form
         if (cancel != null) return;
         ResetResult();
         plan = null;
-        summary.Text = "Параметры подберутся автоматически";
-        note.Text = "Результат сохранится рядом с оригиналом в новом файле.";
+        summary.Text = Lang.Automatic;
+        note.Text = Lang.SaveNext;
+        if (tools != null && !tools.Supports(!useHevc))
+            note.Text = Lang.OnlyCodec + (useHevc ? "HEVC." : "H.264.");
         note.ForeColor = Muted;
         if (media != null)
         {
@@ -313,20 +375,20 @@ sealed class MainForm : Form
                 plan = CompressionPlanner.Create(media, CompressionPlanner.ParseLimit(limit.Text), useHevc);
                 bool cpu = plan.NeedsCpu || !tools.Encoders.Contains(plan.Encoder(false));
                 if (plan.Audio > 0 && !tools.Encoders.Contains("aac"))
-                    throw new InvalidDataException("Для звука нужен кодировщик AAC. Установите полную сборку FFmpeg.");
+                    throw new InvalidDataException(Lang.AacRequired);
                 if (cpu && !tools.Encoders.Contains(plan.Encoder(true)))
-                    throw new InvalidDataException("Для этого кадра нужен " + plan.Encoder(true) + ". Установите полную сборку FFmpeg.");
+                    throw new InvalidDataException(Lang.FrameNeeds + plan.Encoder(true) + Lang.InstallFull);
                 summary.Text = plan.Describe(media, cpu);
-                note.Text = (media.Skipped ? "Дополнительные дорожки, главы и субтитры не сохранятся. " : "") +
-                    (media.Channels > 2 ? "Звук будет сведён в стерео. " : "") +
-                    (Math.Min(plan.Width, plan.Height) < 360 ? "Низкое разрешение. " : "") +
-                    (cpu ? "Потребуется CPU." : "");
-                if (note.Text == "") note.Text = "Видео" + (plan.Audio > 0 ? " + звук AAC" : " без звука") +
-                    ". Оригинал останется без изменений.";
+                note.Text = (media.Skipped ? Lang.ExtraTracks : "") +
+                    (media.Channels > 2 ? Lang.Downmix : "") +
+                    (Math.Min(plan.Width, plan.Height) < 360 ? Lang.LowResolution : "") +
+                    (cpu ? Lang.CpuNeeded : "");
+                if (note.Text == "") note.Text = Lang.Video + (plan.Audio > 0 ? Lang.WithAudio : Lang.WithoutAudio) +
+                    Lang.OriginalSafe;
             }
             catch (InvalidDataException ex)
             {
-                summary.Text = plan == null ? "Проверьте размер" : "Проверьте сборку FFmpeg";
+                summary.Text = plan == null ? Lang.CheckSize : Lang.CheckBuild;
                 plan = null;
                 note.ForeColor = Red;
                 note.Text = ex.Message;
@@ -337,16 +399,17 @@ sealed class MainForm : Form
 
     void SetBusy(bool active)
     {
+        languages.Enabled = !active;
         limit.Enabled = !active && media != null;
         choose.Enabled = drop.Enabled = !active && tools != null;
         hevc.Enabled = !active && tools != null && tools.Supports(true);
         avc.Enabled = !active && tools != null && tools.Supports(false);
         if (tools != null)
         {
-            tips.SetToolTip(hevc, tools.Supports(true) ? "" : "В этой сборке FFmpeg нет кодировщика HEVC.");
-            tips.SetToolTip(avc, tools.Supports(false) ? "" : "В этой сборке FFmpeg нет кодировщика H.264.");
+            tips.SetToolTip(hevc, tools.Supports(true) ? "" : Lang.NoHevc);
+            tips.SetToolTip(avc, tools.Supports(false) ? "" : Lang.NoAvc);
         }
-        action.Text = active ? "Отмена" : "Сжать";
+        action.Text = active ? Lang.Cancel : Lang.Compress;
         action.Enabled = active || plan != null;
         action.BackColor = active ? Red : plan != null ? Blue : Border;
     }
@@ -354,7 +417,7 @@ sealed class MainForm : Form
     void Browse(object sender, EventArgs args)
     {
         if (cancel != null || tools == null) return;
-        using (var dialog = new OpenFileDialog { Filter = "Видео|*.mp4;*.mov;*.mkv;*.webm|Все файлы|*.*",
+        using (var dialog = new OpenFileDialog { Filter = Lang.Filter,
                                                RestoreDirectory = true })
             if (dialog.ShowDialog(this) == DialogResult.OK) LoadFiles(dialog.FileNames);
     }
@@ -364,36 +427,41 @@ sealed class MainForm : Form
         media = value;
         name.Text = Path.GetFileName(media.Path);
         tips.SetToolTip(name, media.Path);
-        var time = TimeSpan.FromSeconds(media.Duration);
-        string duration = time.TotalHours < 1 ? String.Format("{0}:{1:00}", time.Minutes, time.Seconds)
-            : String.Format("{0}:{1:00}:{2:00}", (long)time.TotalHours, time.Minutes, time.Seconds);
-        metadata.Text = String.Format("{0:0.##} МБ · {1} · {2:0}×{3:0} · {4:0.##} fps",
-            media.Size / 1e6, duration, media.DisplayWidth, media.DisplayHeight, media.Fps);
-        tips.SetToolTip(metadata, metadata.Text);
+        UpdateMetadata();
         limit.Text = ((lastLimit > 0 && lastLimit < media.Size ? lastLimit : media.Size / 2) /
-                      1000000m).ToString("0.######", CultureInfo.GetCultureInfo("ru-RU"));
+                      1000000m).ToString("0.######", Lang.Culture);
         RefreshPlan();
         limit.SelectAll();
         limit.Focus();
     }
 
+    void UpdateMetadata()
+    {
+        var time = TimeSpan.FromSeconds(media.Duration);
+        string duration = time.TotalHours < 1 ? String.Format("{0}:{1:00}", time.Minutes, time.Seconds)
+            : String.Format("{0}:{1:00}:{2:00}", (long)time.TotalHours, time.Minutes, time.Seconds);
+        metadata.Text = String.Format(Lang.Culture, Lang.Metadata,
+            media.Size / 1e6, duration, media.DisplayWidth, media.DisplayHeight, media.Fps);
+        tips.SetToolTip(metadata, metadata.Text);
+    }
+
     internal async void LoadFiles(string[] paths)
     {
         if (tools == null || cancel != null || paths == null) return;
-        if (paths.Length != 1) { MessageBox.Show(this, "Выберите один файл."); return; }
+        if (paths.Length != 1) { MessageBox.Show(this, Lang.OneFile); return; }
         media = null;
         tips.SetToolTip(name, null);
         tips.SetToolTip(metadata, null);
-        name.Text = "Перетащите видео сюда";
-        metadata.Text = "MP4, MOV, MKV или WebM";
+        name.Text = Lang.Drop;
+        metadata.Text = Lang.Formats;
         limit.Clear();
         RefreshPlan();
         cancel = new CancellationTokenSource();
         SetBusy(true);
-        status.Text = "Анализ видео…";
+        status.Text = Lang.Analyzing;
         Media next = null;
         try { next = await Task.Run(() => MediaProbe.Read(tools, paths[0], cancel.Token)); }
-        catch (OperationCanceledException) { status.Text = "Анализ отменён."; }
+        catch (OperationCanceledException) { status.Text = Lang.AnalysisCanceled; }
         catch (Exception ex) { Fail(ex); }
         finally
         {
@@ -406,7 +474,7 @@ sealed class MainForm : Form
     void Stop()
     {
         action.Enabled = false;
-        status.Text = "Отмена…";
+        status.Text = Lang.Canceling;
         if (job != null) job.Cancel(cancel);
         else cancel.Cancel();
     }
@@ -428,13 +496,13 @@ sealed class MainForm : Form
             try
             {
                 if (CompressionJob.FreeSpace(dir) < 2m * plan.Limit &&
-                    MessageBox.Show(this, "На диске мало свободного места. Продолжить?", Text,
+                    MessageBox.Show(this, Lang.LowSpace, Text,
                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return null;
                 return dir;
             }
             catch (Exception ex)
             {
-                using (var picker = new FolderBrowserDialog { Description = "Выберите папку для результата. " + ex.Message })
+                using (var picker = new FolderBrowserDialog { Description = Lang.OutputFolder + ex.Message })
                 {
                     if (picker.ShowDialog(this) != DialogResult.OK) return null;
                     dir = picker.SelectedPath;
@@ -451,6 +519,7 @@ sealed class MainForm : Form
         string folder = Destination();
         if (folder == null || plan != selected || cancel != null || IsDisposed) return;
         ResetResult();
+        lastLimit = plan.Limit;
         SaveSettings();
         job = new CompressionJob(tools, encoder);
         cancel = new CancellationTokenSource();
@@ -459,42 +528,51 @@ sealed class MainForm : Form
         bool cpu = false;
         try
         {
-            status.Text = "Проверка NVIDIA NVENC…";
+            status.Text = Lang.CheckingNvenc;
             try { await Task.Run(() => encoder.CheckGpu(plan, token)); }
             catch (InvalidDataException ex)
             {
                 token.ThrowIfCancellationRequested();
                 if (!tools.Encoders.Contains(plan.Encoder(true)))
-                    throw new InvalidDataException("NVENC недоступен. Обновите драйвер NVIDIA или установите FFmpeg с " +
+                    throw new InvalidDataException(Lang.NoNvenc +
                         plan.Encoder(true) + ".", ex.GetBaseException());
                 string reason = ex.InnerException == null ? "" : "\r\n" + ex.InnerException.Message;
                 if (reason.Length > 500) reason = reason.Substring(0, 500) + "…";
-                if (MessageBox.Show(this, ex.Message + reason + "\r\n\r\nИспользовать " + plan.Encoder(true) +
-                    " на процессоре? Это может занять больше времени.", Text,
+                if (MessageBox.Show(this, ex.Message + reason + Lang.UseCpu + plan.Encoder(true) +
+                    Lang.CpuSlower, Text,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 { Fail(ex); return; }
                 cpu = true;
             }
             token.ThrowIfCancellationRequested();
             var current = job;
+            outputPlan = selected;
+            outputCpu = cpu;
             var progress = new Progress<JobProgress>(p => {
                 if (current != job || token.IsCancellationRequested) return;
-                summary.Text = p.Plan.Describe(media, cpu);
+                outputPlan = p.Plan;
+                summary.Text = outputPlan.Describe(media, cpu);
                 fill.Width = bar.Width * p.Percent / 100;
                 status.Text = String.Format("{0}%   ·   {1}{2}", p.Percent,
-                    p.Attempt == 2 ? "Попытка 2/2   ·   " : "", p.Status);
+                    p.Attempt == 2 ? Lang.SecondAttempt : "", p.Status);
             });
             output = await Task.Run(() => current.Run(media, plan, folder, cpu, token, progress));
-            fill.Width = bar.Width;
-            status.ForeColor = Color.FromArgb(0, 114, 81);
-            status.Text = String.Format("100%   ·   Готово   ·   {0:0.######} МБ   ·   {1}",
-                new FileInfo(output).Length / 1000000m, Path.GetFileName(output));
-            tips.SetToolTip(status, output);
-            reveal.Visible = true;
+            outputBytes = new FileInfo(output).Length;
+            ShowResult();
         }
-        catch (OperationCanceledException) { fill.Width = 0; status.Text = "Сжатие отменено."; }
+        catch (OperationCanceledException) { fill.Width = 0; status.Text = Lang.Canceled; }
         catch (Exception ex) { Fail(ex); }
         finally { Finish(); }
+    }
+
+    void ShowResult()
+    {
+        summary.Text = outputPlan.Describe(media, outputCpu);
+        fill.Width = bar.Width;
+        status.ForeColor = Color.FromArgb(0, 114, 81);
+        status.Text = String.Format(Lang.Culture, Lang.Done, outputBytes / 1000000m, Path.GetFileName(output));
+        tips.SetToolTip(status, output);
+        reveal.Visible = true;
     }
 
     void Fail(Exception ex)

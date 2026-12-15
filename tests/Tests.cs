@@ -24,6 +24,20 @@ static class Tests
 
     static void Unit()
     {
+        Check(Lang.DefaultFor(CultureInfo.GetCultureInfo("ru-RU")) == "ru" &&
+              Lang.DefaultFor(CultureInfo.GetCultureInfo("en-GB")) == "en" &&
+              Lang.DefaultFor(CultureInfo.GetCultureInfo("uk-UA")) == "en", "UI language default");
+        string previous = Lang.Code;
+        foreach (var property in typeof(Lang).GetProperties().Where(item => item.PropertyType == typeof(string)))
+        {
+            Lang.Code = "en";
+            string en = (string)property.GetValue(null);
+            Lang.Code = "ru";
+            string ru = (string)property.GetValue(null);
+            Check(!String.IsNullOrWhiteSpace(en) && !String.IsNullOrWhiteSpace(ru) &&
+                  !en.Any(c => c >= '\u0400' && c <= '\u04ff') && en != ru, property.Name);
+        }
+        Lang.Code = previous;
         var m = new Media { Height = 1080, Width = 1920, Size = 100000000,
             Fps = 30, Duration = 624, AudioIndex = 1, Channels = 2, AudioRate = 128000 };
         var p = CompressionPlanner.Create(m, 50000000, true);
@@ -159,12 +173,24 @@ static class Tests
         }
     }
 
+    static Button FindButton(Control parent, string text)
+    {
+        foreach (Control c in parent.Controls)
+        {
+            if (c is Button && c.Text == text) return (Button)c;
+            Button found = FindButton(c, text);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
     static void InterfaceTest(string input, string preview, Tools tools)
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         string config = input + ".settings";
-        File.WriteAllText(config, "invalid");
+        CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en-US");
+        File.WriteAllLines(config, new[] {"3200000", "h264"});
         string oldPath = Environment.GetEnvironmentVariable("PATH");
         Environment.SetEnvironmentVariable("PATH", null);
         try
@@ -179,10 +205,13 @@ static class Tests
                 recovery.Shown += (s, e) => {
                     try
                     {
-                        var panels = recovery.Controls.OfType<Panel>();
-                        WaitUi(() => panels.Any(p => p.Controls.OfType<Button>().Any(b => b.Text == "Повторить")));
+                        WaitUi(() => FindButton(recovery, "Retry") != null);
                         Preview(preview + "-missing.png", recovery);
                         Check(!recovery.AllowDrop, "no drag before setup");
+                        FindButton(recovery, "RU").PerformClick();
+                        WaitUi(() => FindButton(recovery, "Повторить") != null);
+                        Check(File.ReadAllLines(config).SequenceEqual(new[] {"3200000","h264","ru"}), "legacy preferences");
+                        Preview(preview + "-missing-ru.png", recovery);
                         recovery.CheckStartup(Path.GetDirectoryName(tools.Ffmpeg));
                         WaitUi(() => recovery.AllowDrop && recovery.Controls.OfType<Button>().Any(b => b.Text == "Сжать" && b.Enabled));
                         Check(!recovery.Controls.OfType<Panel>().Any(p => p.Controls.OfType<Button>().Any(b => b.Text == "Повторить")),
@@ -214,11 +243,29 @@ static class Tests
                     form.LoadFiles(new[] { input });
                     WaitUi(() => compress.Text == "Сжать");
                     Check(compress.Enabled, "UI ready");
+                    var field = form.Controls.OfType<Panel>().SelectMany(p => p.Controls.OfType<TextBox>()).Single();
+                    Check(field.Text == (new FileInfo(input).Length > 3200000 ? "3,2" :
+                        (new FileInfo(input).Length / 2 / 1000000m).ToString("0.######", Lang.Culture)), "Russian size");
+                    string originalLimit = field.Text;
+                    Preview(preview + "-loaded-ru.png", form);
+                    FindButton(form, "EN").PerformClick();
+                    Check(field.Text == originalLimit.Replace(',', '.') && compress.Text == "Compress" &&
+                          reveal.Text == "Open folder" && File.ReadAllLines(config)[2] == "en", "live English");
+                    field.Text = "0";
+                    Check(!compress.Enabled && form.Controls.OfType<Label>().Any(l => l.Text.Contains("positive size")), "English validation");
+                    field.Text = originalLimit.Replace(',', '.');
                     Preview(preview + "-loaded.png", form);
                     compress.PerformClick();
-                    WaitUi(() => compress.Text == "Сжать");
-                    Check(reveal.Visible && File.ReadAllLines(config).Length == 2, "UI save");
+                    Check(!FindButton(form, "RU").Enabled, "no language change during encoding");
+                    WaitUi(() => compress.Text == "Compress");
+                    Check(reveal.Visible && File.ReadAllLines(config).Length == 3, "UI save");
                     Preview(preview + "-done.png", form);
+                    var resultPlan = form.Controls.OfType<Label>().Single(l => l.Text.Contains(" kbps"));
+                    string usedRates = resultPlan.Text.Split('·')[2].Trim().Split('k')[0].Trim();
+                    FindButton(form, "RU").PerformClick();
+                    Check(resultPlan.Text.Contains(usedRates + " кбит/с"), "preserve actual encoding rates");
+                    Check(reveal.Visible && reveal.Text == "Открыть папку" &&
+                          form.Controls.OfType<Label>().Any(l => l.Text.Contains("Готово")), "translated result");
                     compress.PerformClick();
                     compress.PerformClick();
                     WaitUi(() => compress.Text == "Сжать");
@@ -249,7 +296,10 @@ static class Tests
         if (preview != "")
         {
             StartupTests(folder);
-            InterfaceTest(originalName, preview, tools);
+            string example = Path.Combine(folder, "Weekend.mp4");
+            File.Copy(file, example);
+            InterfaceTest(example, preview, tools);
+            File.Delete(example);
         }
         File.WriteAllText(sentinel, "untouched");
         File.WriteAllText(unrelated, "untouched");

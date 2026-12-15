@@ -1,74 +1,72 @@
-# Архитектура Video Compressor
+# Architecture
 
-Реализация [спецификации 001](001.md) • 14 декабря 2026
+[001 · Compression](001.md) · [002 · Startup](002.md) · [003 · Languages](003.md)
 
-## Стек и поставка
+## Build and distribution
 
-Один x64 EXE на C# и Windows Forms. Целевая среда — системный .NET Framework 4.8.1 на Windows 11 22H2+. FFmpeg и FFprobe поставляет пользователь. Под портативностью понимаем запуск без инсталлятора и прав администратора на такой машине. Приложение ничего не скачивает.
+One x64 Windows Forms executable targets Windows 11 22H2+ with .NET Framework 4.8.1. The user supplies FFmpeg and FFprobe. The app runs without installation or administrator privileges. It never downloads tools.
 
-Сборка через [build.ps1](../build.ps1) использует системный csc, C# 5 и явные ссылки на System.Windows.Forms, System.Drawing и System.Web.Extensions для JSON. Манифест системного DPI встроен в EXE через /win32manifest. Зависимостей из NuGet нет.
+[build.ps1](../build.ps1) calls the system C# 5 compiler and references System.Windows.Forms, System.Drawing and System.Web.Extensions for JSON. The EXE embeds the system-DPI manifest, icon and both languages. No NuGet packages are required. Modern .NET would simplify process arguments and asynchronous waiting, but the system compiler keeps the build small and avoids distributing another runtime. PowerShell is only needed for building.
 
-Современный .NET с автономной публикацией упростил бы передачу аргументов и ожидание процессов. Для одного окна неоправданны дополнительный SDK и включение среды выполнения в EXE. PowerShell оставляем для сборки. Обёртки над библиотеками FFmpeg, отдельный сервер и хранилище заданий не нужны.
+## Components
 
-## Один проект
+| Source | Responsibility |
+| --- | --- |
+| [MainForm](../src/MainForm.cs) | One input, limit, preview, CPU confirmation, language, progress and cancellation |
+| [Lang](../src/Lang.cs) | Paired strings and the selected display culture |
+| [Tools](../src/Tools.cs) | Tool discovery, startup checks, quoting, process I/O and termination |
+| [MediaProbe](../src/MediaProbe.cs) | FFprobe JSON, stream selection and validation of input and output |
+| [CompressionPlanner](../src/CompressionPlanner.cs) | Pure calculations for the initial plan and retry from media data, limit, codec and first output size |
+| [EncoderRunner](../src/EncoderRunner.cs) | Encoder arguments, NVENC test, progress and error handling |
+| [CompressionJob](../src/CompressionJob.cs) | Temporary file ownership, encoding, verification, retry and final rename |
 
-| Компонент | Ответственность |
-|---|---|
-| MainForm | Один активный файл, ввод лимита, предварительный план, подтверждение CPU, прогресс и отмена |
-| MediaProbe | Поиск пары инструментов, запуск FFprobe, разбор JSON, выбор потоков, проверка входа и выхода |
-| CompressionPlanner | Чистый расчёт плана по метаданным, размеру и кодеку. При повторе принимает также результат первой попытки. Не читает диск и не зависит от WinForms |
-| EncoderRunner | Чистая функция «план → список аргументов», пробный запуск NVENC, чтение прогресса и диагностики |
-| CompressionJob | Последовательность этапов, владение временным файлом, проверка результата, решение о повторе и публикация |
+## Calling external tools
 
-Оба инструмента используют одну небольшую функцию запуска дочернего процесса. Данные между этапами — сведения о медиафайле, неизменяемый план попытки и итог. Инфраструктура DI и шина событий для этого не нужны.
+- Locate both executables in the same absolute local PATH entry. Ignore empty, relative and network entries. A trusted folder selected after a failure applies for the session. Use absolute executable paths.
+- Check the JSON component on startup. In the background, run FFprobe, enumerate FFmpeg encoders and muxers and process one synthetic frame. These commands share a 10-second timeout. Enable each codec if its NVENC or CPU encoder exists.
+- Accept ordinary local files only. Exclude URLs, UNC paths, mapped network drives, playlists and stdin. Restrict protocols and demuxers before opening the input. There is no free-form command field.
+- Launch directly via `ProcessStartInfo` with `UseShellExecute=false` and `CreateNoWindow=true`. Keep arguments separate until applying Windows quoting rules for embedded quotes and backslashes. No shell interprets user input.
+- Drain both redirected UTF-8 streams concurrently. FFprobe writes JSON and FFmpeg writes `key=value` progress to stdout. Keep a bounded stderr tail for diagnostics in memory. Wait for exit and both streams to close on a worker thread.
+- Report progress through `IProgress`. Parse `out_time_us` in microseconds, ignore unknown values and clamp negatives to zero. Parse speed using invariant culture. Each attempt runs from 0 to 99%. Hide unknown speed and ETA. Mark faststart and verification separately. Display 100% after a successful rename.
+- Use one cancellation source per operation. Check cancellation at transitions and after starting a process. Stop only the owned process, tolerate a concurrent exit and finish draining before cleanup. Delay window close until cancellation completes. Ignore stale analysis results.
 
-## Вызов внешних программ
+## Example commands
 
-- По [спецификации 002](002.md) искать оба EXE в одном абсолютном локальном каталоге PATH, исключать пустые и относительные записи. Не искать автоматически в текущей папке и рядом с видео. Если проверка не прошла, разрешить явно выбрать доверенный каталог на текущий сеанс. Передавать полные пути.
-- При показе формы проверить компонент JSON, затем в фоне запустить FFprobe, запросить у FFmpeg списки кодировщиков и контейнеров и обработать один синтетический кадр. Общий таймаут этих команд — 10 секунд. Уведомлять об ошибке только при проблеме. Выбор форматов зависит от наличия NVENC или соответствующего программного кодировщика. Работу драйвера проверять при первом использовании NVENC.
-- Только локальный обычный файл. Исключить URL, UNC, сетевые диски, списки и ввод со стандартного потока. У обоих инструментов ограничить протоколы и демультиплексоры до открытия входа. В интерфейсе нет поля для произвольных аргументов.
-- Прямой ProcessStartInfo, UseShellExecute=false, CreateNoWindow=true. Внутри хранить список аргументов. На границе процесса собрать Arguments по правилам Windows для кавычек и обратных слешей. Не использовать cmd, PowerShell или конкатенацию пользовательского ввода с ключами.
-- Сразу после старта параллельно читать оба перенаправленных потока в UTF-8. stdout FFprobe — JSON, stdout FFmpeg — пары key=value. Для stderr хранить последние 16 КиБ диагностики, без постоянного лога. Вне UI дождаться выхода и дочитать оба потока до EOF. Для Framework допустим блокирующий WaitForExit() в фоновом задании. Не вызывать Wait/Result на UI-потоке.
-- Прогресс передавать форме через IProgress. Разбирать out_time_us как микросекунды (N/A пропустить, отрицательное заменить нулём) и speed с инвариантной культурой. На каждой попытке показывать 0–99% по времени, неизвестную скорость и ETA скрыть. При faststart и проверке показывать этап завершения. 100% только после публикации.
-- Один источник отмены на задание. Проверять отмену при переходах и сразу после запуска. При отмене остановить только текущий Process, учесть его возможный выход, дождаться закрытия потоков и выполнить уборку. Закрытие окна отложить до конца отмены. При выборе нового входа игнорировать устаревший ответ анализа.
-
-## Команды для проверки
-
-До первого использования выбранного NVENC в сеансе проверить 8 кадров 640×360 с рабочими параметрами из [локального теста](checks-001.md). Не делать вывод о состоянии драйвера по одному коду выхода. Причины отказа показать из stderr.
+Before the first use of each NVENC codec in a session, encode eight 640 × 360 synthetic frames with the [tested options](checks-001.md). Report stderr details on failure. Exit codes alone cannot identify a driver issue.
 
 ```text
 ffprobe -v error -protocol_whitelist file -format_whitelist mov,matroska -show_format -show_streams -of json INPUT
 ```
 
-Пример первой попытки из § 4 спецификации. Для читаемости показаны переносы. INPUT и TEMP — отдельные аргументы с абсолютными путями.
+The [50 MB example](001.md) uses the following first attempt. Line breaks are for readability. INPUT and TEMP are separate absolute path arguments.
 
 ```text
 ffmpeg -hide_banner -loglevel warning -nostats -progress pipe:1 -nostdin -n -xerror
   -protocol_whitelist file -format_whitelist mov,matroska -i INPUT
-  -map 0:0 -map 0:1 -map_metadata -1 -map_metadata:s -1 -map_chapters -1
+  -map 0:0 -map 0:1 -c:a aac -b:a 96000 -ac 2
+  -map_metadata -1 -map_metadata:s -1 -map_chapters -1
   -vf scale=830:466,setsar=1 -c:v hevc_nvenc -preset p4 -tune hq
-  -rc vbr -b:v 525000 -maxrate 787500 -bufsize 1050000 -multipass qres
-  -pix_fmt yuv420p -enc_time_base:v demux -fps_mode passthrough -c:a aac -b:a 96000 -ac 2
+  -rc vbr -multipass qres -b:v 525000 -maxrate 787500 -bufsize 1050000
+  -pix_fmt yuv420p -enc_time_base:v demux -fps_mode passthrough
   -tag:v hvc1 -movflags +faststart TEMP.partial.mp4
 ```
 
-Индексы берутся из FFprobe. При отсутствии звука убрать второй map и параметры AAC, добавить -an. Моно сохранять. Для H.264 использовать h264_nvenc и avc1. Параметры NVENC qres относятся к обработке кадра и не означают двух проходов по всему файлу. При выборе 30 fps добавить фильтр fps=30 перед масштабированием, не задавать второй преобразователь частоты через -r. Поворот выполняет стандартный autorotate, ручной transpose одновременно не применять.
+Use stream indices from FFprobe. For silent inputs omit the audio map and AAC options and add `-an`. Keep mono. Use `h264_nvenc` and `avc1` for H.264. NVENC qres operates within a frame. It does not imply two full encodes. Rely on autorotation without an additional transpose.
 
-Без изменения частоты использовать временную базу входа через -enc_time_base:v demux. Это сохраняет разные метки близких кадров VFR. При включении fps=30 убрать эту опцию и использовать временную базу фильтра.
+Preserve VFR timestamps with `-enc_time_base:v demux` to keep nearby frames distinct. When reducing to 30 fps, add `fps=30` before scaling, omit the demux time base and avoid a second conversion with `-r`.
 
-При согласии на CPU заменить видеоэнкодер на libx265 или libx264 того же формата с preset veryfast. Сохранить бюджет, maxrate, bufsize, проверку и общий предел попыток. Исключить параметры NVENC tune, rc и multipass.
+After CPU confirmation use `libx265` or `libx264` with `veryfast`. Keep the codec, bitrate budget, maxrate, buffer, verification and attempt limit. Omit NVENC tune, rate control and multipass options.
 
-## Сохранение результата
+## Saving the result
 
-1. Выбрать каталог результата, по умолчанию рядом с источником. При отказе записи предложить другой локальный каталог. Если свободно меньше 2T, предупредить без жёсткого запрета, окончательно обрабатывать ошибки записи по коду выхода.
-2. Создать уникальное имя с GUID и окончанием .partial.mp4 в том же каталоге. Запустить с -n. Не удалять файлы при конфликте чужого имени. При повторе удалить предыдущий собственный временный файл и выбрать новое имя.
-3. После проверки по [спецификации](001.md) согласовать отмену с переходом к публикации. Если отмена уже принята, ничего не публиковать. На коротком этапе переименования отмена недоступна.
-4. Выполнить File.Move без перезаписи в `<имя>_compressed.mp4`. Если имя занято, попробовать `<имя>_compressed_2.mp4` и далее. Повторять только при конфликте имени. Успешно переименованный файл исключить из уборки.
-5. При ошибке или отмене удалить только принадлежащий заданию временный файл после завершения процесса. Если удаление не удалось, показать путь. Никакой очистки по маске при следующем запуске.
+1. Default to the source folder. On write failure offer another local folder. Warn if free space is below twice the target. Handle actual write errors using the process result.
+2. Generate a unique GUID name ending in `.partial.mp4` in the destination directory. Use `-n`. Remove the owned temporary file before retrying with another name.
+3. After [verification](001.md), serialize cancellation and publication. An accepted cancellation prevents publication. The final rename is a short critical section.
+4. Use `File.Move` without overwriting. Start with `<name>_compressed.mp4`, then `<name>_compressed_2.mp4` and so on. Try another name only on a collision. Exclude a published output from cleanup.
+5. On cancellation or error, wait for the process to exit and delete only the job's temporary file. Report the path if deletion fails. Never sweep files by pattern on the next launch.
 
-## Справочные материалы
+## References
 
-- [Microsoft • .NET Framework в Windows](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server), [автономная публикация](https://learn.microsoft.com/dotnet/core/deploying/single-file/overview), [Process.WaitForExit](https://learn.microsoft.com/dotnet/api/system.diagnostics.process.waitforexit?view=netframework-4.8.1)
-- [FFmpeg • потоки, метаданные и прогресс](https://ffmpeg.org/ffmpeg.html), [протоколы](https://ffmpeg.org/ffmpeg-protocols.html), [форматы](https://ffmpeg.org/ffmpeg-formats.html), [фильтры](https://ffmpeg.org/ffmpeg-filters.html)
-- [NVIDIA • FFmpeg и NVENC](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/index.html)
-- [Локальные проверки](checks-001.md)
+- Microsoft · [.NET Framework on Windows](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server), [single-file publishing](https://learn.microsoft.com/dotnet/core/deploying/single-file/overview), [Process.WaitForExit](https://learn.microsoft.com/dotnet/api/system.diagnostics.process.waitforexit?view=netframework-4.8.1)
+- FFmpeg · [stream mapping, metadata and progress](https://ffmpeg.org/ffmpeg.html), [protocols](https://ffmpeg.org/ffmpeg-protocols.html), [formats](https://ffmpeg.org/ffmpeg-formats.html), [filters](https://ffmpeg.org/ffmpeg-filters.html)
+- NVIDIA · [Using FFmpeg with NVENC](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/index.html)

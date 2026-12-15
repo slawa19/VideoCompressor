@@ -39,12 +39,12 @@ sealed class Tools
             CheckInstallation(token);
             return;
         }
-        string reason = hasFF && hasProbe ? "FFmpeg и FFprobe находятся в разных папках."
-            : hasFF ? "Не найден ffprobe.exe для анализа видео."
-            : hasProbe ? "Не найден ffmpeg.exe для сжатия видео."
-            : "Не найдены ffmpeg.exe и ffprobe.exe.";
+        string reason = hasFF && hasProbe ? Lang.SplitTools
+            : hasFF ? Lang.NoProbe
+            : hasProbe ? Lang.NoFfmpeg
+            : Lang.NoTools;
         throw new FileNotFoundException(reason, new Exception(folder == null
-            ? "Проверены локальные папки из PATH. Оба файла нужны в одной папке." : folder));
+            ? Lang.PathChecked : folder));
     }
 
     static string Entry(string line)
@@ -64,33 +64,33 @@ sealed class Tools
                 bool probe = false;
                 Run(exe, new[] { "-version" }, timeout.Token,
                     line => probe |= line.StartsWith("ffprobe version ", StringComparison.OrdinalIgnoreCase),
-                    "Не удалось запустить ffprobe.exe.");
-                if (!probe) throw new InvalidDataException("Файл ffprobe.exe не распознан как FFprobe.");
+                    Lang.ProbeFailed);
+                if (!probe) throw new InvalidDataException(Lang.InvalidProbe);
 
                 exe = Ffmpeg;
                 Run(exe, new[] { "-hide_banner", "-encoders" }, timeout.Token,
-                    line => Encoders.Add(Entry(line)), "Не удалось получить список кодировщиков FFmpeg.");
+                    line => Encoders.Add(Entry(line)), Lang.EncoderList);
                 if (!Supports(true) && !Supports(false))
-                    throw new InvalidDataException("В FFmpeg нет подходящих кодировщиков H.264 или HEVC.");
+                    throw new InvalidDataException(Lang.NoEncoders);
                 bool mp4 = false;
                 Run(exe, new[] { "-hide_banner", "-muxers" }, timeout.Token,
-                    line => mp4 |= Entry(line) == "mp4", "Не удалось проверить форматы FFmpeg.");
-                if (!mp4) throw new InvalidDataException("Эта сборка FFmpeg не умеет записывать MP4.");
+                    line => mp4 |= Entry(line) == "mp4", Lang.ContainerList);
+                if (!mp4) throw new InvalidDataException(Lang.NoMp4);
                 // Exercise the actual filters and timestamp options without accessing user files.
                 Run(exe, new[] { "-hide_banner", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
                     "color=c=black:s=32x32:r=30", "-frames:v", "1", "-vf", "fps=30,scale=16:16,setsar=1",
                     "-enc_time_base:v", "demux", "-fps_mode", "passthrough", "-f", "null", "NUL" },
-                    timeout.Token, null, "FFmpeg не поддерживает нужные параметры обработки видео.");
+                    timeout.Token, null, Lang.UnsupportedTools);
             }
             catch (OperationCanceledException)
             {
                 token.ThrowIfCancellationRequested();
-                throw new TimeoutException("Проверка " + Path.GetFileName(exe) + " заняла больше 10 секунд.",
+                throw new TimeoutException(Lang.Checking + Path.GetFileName(exe) + Lang.TimedOut,
                                            new Exception(exe));
             }
             catch (System.ComponentModel.Win32Exception ex)
             {
-                throw new InvalidDataException("Windows не смогла запустить " + Path.GetFileName(exe) + ".",
+                throw new InvalidDataException(Lang.LaunchFailed + Path.GetFileName(exe) + ".",
                                                new Exception(exe + "\r\n" + ex.Message));
             }
             catch (InvalidDataException ex)
@@ -161,7 +161,7 @@ sealed class Tools
             }
             token.ThrowIfCancellationRequested();
             if (child.ExitCode == unchecked((int)0xC0000135))
-                error = "Для запуска " + Path.GetFileName(exe) + " не хватает библиотеки DLL. Восстановите полный комплект FFmpeg.";
+                error = Lang.DllStart + Path.GetFileName(exe) + Lang.DllMissing;
             if (child.ExitCode != 0)
                 throw new InvalidDataException(error, new Exception(Path.GetFileName(exe) + " (" +
                     child.ExitCode + ")\r\n" + log.ToString().Trim()));

@@ -29,16 +29,16 @@ sealed class EncoderRunner
     public void CheckGpu(Plan plan, CancellationToken token)
     {
         string name = plan.Encoder(false);
-        if (plan.NeedsCpu) throw new InvalidDataException("Слишком маленький кадр для профиля NVENC.");
+        if (plan.NeedsCpu) throw new InvalidDataException(Lang.SmallFrame);
         if (!tools.Encoders.Contains(name))
-            throw new InvalidDataException("В установленной сборке FFmpeg нет " + name + ".");
+            throw new InvalidDataException(Lang.MissingEncoder + name + ".");
         if (ready.Contains(name)) return;
         var args = new List<string> { "-v","error","-nostdin","-f","lavfi","-i",
             "color=c=black:s=640x360:r=30","-frames:v","8" };
         VideoOptions(args, false, name, 525000);
         args.AddRange(new[] { "-f","null","NUL" });
         Tools.Run(tools.Ffmpeg, args, token, null,
-            "Не удалось запустить NVENC. Если есть видеокарта NVIDIA, проверьте её драйвер.");
+            Lang.DriverError);
         ready.Add(name);
     }
 
@@ -78,14 +78,14 @@ sealed class EncoderRunner
                                                 CultureInfo.InvariantCulture, out speed);
             if (key != "progress") return;
             int percent = (int)Math.Min(99, elapsed * 100 / m.Duration);
-            string detail = "Сжатие";
-            if (percent == 99 || value == "end") detail = "Завершение MP4";
+            string detail = Lang.Compressing;
+            if (percent == 99 || value == "end") detail = Lang.Finishing;
             else if (speed > 0)
             {
                 double remaining = Math.Max(0, m.Duration - elapsed) / speed;
-                detail += String.Format("  ·  {0:0.##}×  ·  осталось ≈ {1:0} с", speed, Math.Ceiling(remaining));
+                detail += String.Format(Lang.Culture, Lang.TimeLeft, speed, Math.Ceiling(remaining));
             }
             update(percent, detail);
-        }, "FFmpeg не смог завершить сжатие. Проверьте файл и свободное место.");
+        }, Lang.EncodingFailed);
     }
 }

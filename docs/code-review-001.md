@@ -1,29 +1,31 @@
-# 001 · Два независимых ревью реализации
+# 001 · Implementation review
 
-14 декабря 2026 г. Объект проверки — [9047220](https://github.com/slawa19/VideoCompressor/commit/9047220f85c544a5eb00dbadce56e11ac728881c). В двух отдельных сессиях локального OpenCode модели получили одинаковый запрос, исходники, тесты, манифест, файл сборки, спецификацию, архитектуру и протокол испытаний. Совпадение проверено по SHA-256 полного сообщения. Оба ответа завершились штатно (stop). Рецензенты читали код. Исправления и повторные испытания выполнены локально после получения замечаний.
+**December 14, 2026** · [Reviewed commit 9047220](https://github.com/slawa19/VideoCompressor/commit/9047220f85c544a5eb00dbadce56e11ac728881c)
 
-| Модель | Исходный вывод |
-|---|---|
-| Google Gemini 4 Carbon | Условно готово к личному тестированию. Проверить длительность MKV/WebM, расчёт VBV, поворот с SAR, цвет и отмену |
-| Anthropic Claude Fable 5.2 | Готово к личному тестированию. Исправить определение длительности выбранных потоков и добавить диагностику проверки результата |
+Two separate local OpenCode sessions received identical prompts, source, tests, manifest, build script, specification, architecture and test results. The complete messages had matching SHA-256 hashes. Both reviews ended normally with `stop`. The reviewers read the code. Fixes and tests were performed locally afterward.
 
-## Подтверждено и исправлено
+| Reviewer | Assessment |
+| --- | --- |
+| Google Gemini 4 Carbon | Conditionally ready for personal testing. Check MKV/WebM duration, VBV arithmetic, SAR with rotation, color and cancellation. |
+| Anthropic Claude Fable 5.2 | Ready for personal testing. Fix selected stream durations and provide output validation diagnostics. |
 
-- **Общая находка.** В MKV без stream.duration последняя реплика субтитров завышала длительность ролика до 60 секунд. Видео и звук длились около 20 секунд. Воспроизведён отказ проверки уже после кодирования. Теперь приоритет у длительности выбранного потока, затем у его тега DURATION с поправкой на время начала и только затем у контейнера. Исправленный расчёт дал 20,317 с. Обе версии MP4 прошли полный декод. На втором MKV со звуком со смещением 0,827 с итоговая длительность 21,144 с, смещение не учитывается дважды.
-- **Fable.** При отказе проверки «Подробности» показывают ожидаемые и фактические параметры потоков, размеры, формат, ориентацию и длительность. Если не стартует NVENC, фрагмент диагностики доступен до решения о CPU. После модального выбора папки дополнительно проверяется актуальность задания.
-- **Carbon.** При неопределённой частоте и известном числе кадров можно использовать длительность контейнера, если нет длительности видео. Пустой тег поворота игнорируется. Явно показан переход частоты кадров, добавлены часы для длинных роликов. Числа в настройках и протоколе прогресса читаются независимо от локали.
-- **Обе модели.** Отказ удаления временного файла больше не скрывает причину ошибки кодирования. Задание одноразовое. Если предел стороны 4096 сам по себе не допускает нужные пропорции, программа не предлагает увеличивать лимит.
+## Confirmed and fixed
 
-## Что решено не менять
+- **Both reviewers.** In an MKV without `stream.duration`, a subtitle extended the apparent duration to 60 seconds for roughly 20 seconds of video and audio. Verification failed after encoding. Prefer selected stream durations, then their `DURATION` tags adjusted for start time, then the container. The corrected span was 20.317 seconds. Both MP4s decoded in full. In another MKV, an audio delay of 0.827 seconds yielded 21.144 seconds without double-counting the delay.
+- **Fable.** Details now compare expected and actual streams, dimensions, format, orientation and durations. NVENC diagnostics appear before the CPU prompt. Recheck the active job after the modal folder picker.
+- **Carbon.** Allow frame count over container duration when video duration and rate are missing. Ignore empty rotation tags. Display fps changes and hours for long clips. Parse preferences and machine progress independently of locale.
+- **Both reviewers.** Preserve the encoding error if temporary file deletion fails. Prevent a job from running twice. Explain aspect ratios that cannot fit the 4096-pixel cap regardless of bitrate.
 
-| Предложение | Проверка и решение |
-|---|---|
-| Переполнение при высоком битрейте | Предел 1 000 000 000 даёт maxrate 1 500 000 000 и буфер 2 000 000 000. Оба помещаются в Int32, повтор снижает битрейт. Добавлен тест. Возможность конкретного драйвера кодировать при таком битрейте не гарантируется |
-| Поменять порядок SAR и поворота | В исходном коде он уже правильный. Тест 720×576 с SAR 16:15 и 90° даёт 576×768. Нестандартные матрицы остаются вне версии |
-| Принудительно выставлять цветовые теги | На тесте с явно размеченными BT.709 сохранились матрица, primaries, transfer и ограниченный диапазон. На полном диапазоне сохранился признак pc. Эти проверки не доказывают визуальную идентичность всех источников. Универсальную подстановку BT.709 не применяем |
-| Блокировать кнопку отмены после старта | Отмена остаётся мгновенной. Быстрый второй щелчок может отменить задание. Изменение поведения отложено до проверки пользователем |
-| Принудительно менять частоту VFR | На тестовой переменной частоте сохранены 455 кадров. Заполнение лимита 88,85% и 90,66%. До испытаний на телефонных записях оставляем исходные временные метки |
+## Findings that did not require changes
 
-## Граница размера
+| Proposal | Evidence and decision |
+| --- | --- |
+| Fix high-rate overflow | A 1,000,000,000 bps cap gives 1,500,000,000 maxrate and a 2,000,000,000 buffer. Both fit Int32. A retry lowers the rate. Added a regression test. Driver support remains hardware-dependent. |
+| Change SAR and rotation order | The existing calculation gives 576 × 768 for 720 × 576 with SAR 16:15 and 90° rotation. Unusual matrices remain unsupported. |
+| Force color tags | Explicit BT.709 matrix, primaries, transfer and limited range survived the test. Full range kept `pc`. These cases cannot establish visual equivalence for every source. Avoid universal BT.709 tagging. |
+| Delay cancellation | Keep immediate cancellation. A rapid second click can cancel a job. Revisit after user testing. |
+| Force constant frame rate | The VFR test retained all 455 frames and used 88.85% and 90.66% of the cap. Preserve timestamps pending more phone recordings. |
 
-Для проверки S = T и S = T + 1 пробовали два запуска x264 с одинаковыми параметрами. Повторный размер оказался непостоянным. Поэтому проверка границы и отказа после второго превышения выполняется непосредственно на решении CompressionJob.NeedsRetry. Реальное кодирование, повтор, отмена, коллизии имён, совпадение хешей и полный декод проверены отдельно в [интеграционных испытаниях](tests-001.md).
+## Size boundary
+
+Two x264 runs with identical arguments produced different sizes. Test equality, one byte over and a second overshoot directly in `CompressionJob.NeedsRetry`. [Integration tests](tests-001.md) cover actual encoding, retry, cancellation, collisions, hashes and full decoding.

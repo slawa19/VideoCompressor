@@ -1,35 +1,39 @@
-# Испытания Video Compressor 0.1.0
+# Integration results
 
-14 декабря 2026 г. Windows 11 x64, RTX 3060, драйвер 610.88, FFmpeg/FFprobe 9.0.1. Сборка системным компилятором C# 5.
+## Version 0.1.0 · December 14, 2026
 
-## Результаты
+Windows 11 x64, RTX 3060 with driver 610.88, FFmpeg/FFprobe 9.0.1 and the system C# 5 compiler.
 
-Для исходных [1080p](https://samplelib.com/lib/preview/mp4/sample-20s.mp4) и [4K](https://samplelib.com/mp4/sample-10s-2160p.mp4) использованы публичные тестовые ролики Samplelib. Остальные файлы — производные от тестовых записей и синтетические примеры. Время включает кодирование, проверку и публикацию, исключает анализ входа, стартовую проверку NVENC и отдельное контрольное декодирование.
+Source clips came from Samplelib ([1080p](https://samplelib.com/lib/preview/mp4/sample-20s.mp4) and [4K](https://samplelib.com/mp4/sample-10s-2160p.mp4)). Other inputs were derived or synthetic. Times include encoding, validation and final rename. Input probing, the NVENC startup check and separate full decoding are excluded.
 
-| Вход | Кодек | Лимит, байт | Результат, байт | Кадр | Время, с |
-|---|---|---:|---:|---|---:|
-| 1080p, 20,29 с | HEVC | 3 247 038 | 3 213 868 | 1178×662 | 1,025 |
-| 1080p, 20,29 с | H.264 | 3 247 038 | 3 126 573 | 980×550 | 0,885 |
-| 4K, 10 с | HEVC | 1 600 000 | 1 556 166 | 1196×672 | 1,061 |
-| 4K, 10 с | H.264 | 1 600 000 | 1 570 446 | 994×560 | 1,022 |
+| Input | Codec | Limit (bytes) | Output (bytes) | Resolution | Time (s) |
+| --- | --- | ---: | ---: | --- | ---: |
+| 1080p, 20.29 s | HEVC | 3,247,038 | 3,213,868 | 1178 × 662 | 1.025 |
+| 1080p, 20.29 s | H.264 | 3,247,038 | 3,126,573 | 980 × 550 | 0.885 |
+| 4K, 10 s | HEVC | 1,600,000 | 1,556,166 | 1196 × 672 | 1.061 |
+| 4K, 10 s | H.264 | 1,600,000 | 1,570,446 | 994 × 560 | 1.022 |
 
-В прогоне по 13 входам все 26 результатов прошли проверку лимита и полный декод. 21 получен за одну попытку. Повтор потребовался для обоих кодеков на VFR без звука и полном диапазоне цвета, а также для HEVC на записи длиной 61 с. Проверены 4K60 с искусственно увеличенной частотой, 5.1 и выбор основной дорожки, 4:4:4, моно, WebM, MKV, поворот 90° и CPU на 128×128. Отдельные отрицательные проверки — HDR с тегом PQ, плейлист и повреждённый файл.
+All 26 outputs across 13 inputs fit and decoded in full. Of those, 21 fit on the first attempt. Both codecs retried on silent VFR and full-range footage. HEVC also retried on a 61-second recording. Coverage included synthetic 4K60, 5.1 and default track selection, 4:4:4, mono, WebM, MKV, 90° rotation and CPU encoding at 128 × 128. PQ-tagged HDR, a playlist and a damaged file were rejected.
 
-Временные копии имели кириллицу, пробелы, знак & и начальный дефис в имени. Сверялись SHA-256 до и после, сохранность занятого имени и чужого .partial.mp4, отмена и отсутствие собственных остатков. В скрытом окне пройден сценарий выбора, сжатия, сохранения настроек и отмены. Тестовый профиль изолирован от пользовательских настроек.
+Temporary input names included Cyrillic, spaces, an ampersand and a leading hyphen. Tests compared source SHA-256 before and after, protected an occupied name and an unrelated `.partial.mp4`, verified cancellation and checked cleanup. A hidden window used an isolated preferences file.
 
-## Что изменили по результатам
+### Changes supported by the results
 
-- На четырёх комбинациях двух оригиналов и двух кодеков стартовый запас 3% вынуждал кодировать дважды. Для клипов короче 30 секунд выбрали запас 10%. Все четыре комбинации уложились за одну попытку. Порог эмпирический.
-- На VFR запись завершалась ошибкой одинаковых DTS. При сохранении частоты используется временная база демультиплексора. Тестовый ролик сохранил 455 кадров.
-- Обозначение yuvj420p для полного диапазона 8-битного 4:2:0 принято при проверке наряду с yuv420p.
-- При сравнении вывода HEVC 1280×720 без звука в null программные декодирование и масштабирование с NVENC заняли 1,07–1,15 с. CUDA с scale_cuda заняла 5,39–6,33 с с учётом запуска процесса. По два прогона каждого пути на каждом оригинале. В первой версии оставлен один путь.
+- A 3% reserve required a retry for all four source/codec combinations in the table. At 10% all four fit immediately. The 30-second threshold is empirical.
+- Duplicate DTS values caused an error on VFR input. Using the demuxer time base when preserving fps kept all 455 frames.
+- Accept full-range 8-bit 4:2:0 labeled `yuvj420p` alongside `yuv420p`.
+- For silent 1280 × 720 HEVC to a null sink, software decoding and scaling with NVENC took 1.07–1.15 seconds. CUDA with `scale_cuda` took 5.39–6.33 seconds including startup. Each path ran twice per original. Keep one processing path.
 
-## Повторная проверка после ревью кода
+### After implementation review
 
-После [разбора замечаний](code-review-001.md) прошли 38 проверок без GPU, четыре проверки отказа (добавлен 10-битный SDR) и повторный прогон на 19 входных файлах. Добавлены MKV с субтитрами до 60-й секунды, MKV и MP4 с задержкой аудио, MOV с SAR 16:15, 720p60 и видео с нечётными сторонами 721×405. Все 38 результатов HEVC и H.264 уложились в лимит и прошли полный декод. 33 получены за одну попытку, пять за две. Включены 36 аппаратных и два программных кодирования.
+Following [review fixes](code-review-001.md), 38 non-GPU checks and four rejection cases passed, including 10-bit SDR. The expanded set of 19 inputs added MKV with a 60-second subtitle tail, delayed audio in MKV and MP4, MOV with SAR 16:15, 720p60 and odd dimensions of 721 × 405. All 38 outputs fit and decoded in full, 33 on the first attempt and five on the second. This included 36 hardware and two software encodes.
 
-Для скрытого теста интерфейса требуются доступный NVENC, достаточно места и поддерживаемый ролик без необходимости подтверждать переход на CPU. Проверены запуск из окна, отображение результата, сохранение настроек и отмена второй операции.
+The hidden window test needs NVENC, enough free space and a supported clip that requires no CPU confirmation. It verified starting compression, displaying the result, saving preferences and canceling the next operation.
 
-## Что ещё не проверено
+## Version 0.1.3 · December 15, 2026
 
-Не проводились оценка качества на пользовательских видео, прослушивание синхронизации телефонного VFR, проверка на физическом дисплее 125% и 150%, аппаратная имитация отказа диска или драйвера. Выборка не устанавливает гарантированную скорость или точность для произвольного материала.
+Both the 1080p and silent VFR runs passed 187 checks each with the bilingual window test enabled. The VFR fixture needed a second attempt for both codecs. The resulting files used 2,869,823 and 2,928,181 bytes of a 3,229,893-byte limit. Checks also covered 4K input and 128 × 128 software encoding. See [language behavior](003.md) and [startup recovery](002.md).
+
+## Limits of testing
+
+No subjective evaluation on personal videos, listening test of phone VFR sync, physical 125% or 150% display check or hardware disk/driver failure simulation was performed. Timing and size accuracy depend on the source and machine.

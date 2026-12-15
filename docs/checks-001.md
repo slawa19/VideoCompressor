@@ -1,70 +1,66 @@
-# Проверки окружения и параметров FFmpeg
+# FFmpeg and NVENC experiments
 
-14 декабря 2026 г. Проверки выполнены из командной строки на целевой машине до разработки приложения. Все входные данные синтетические. Приведённые числа показывают поведение конкретной сборки на этих данных.
+**December 14, 2026.** These command-line experiments preceded the application. All inputs were synthetic. The measurements describe this build and these inputs.
 
-## Доступные компоненты
+## Environment
 
-| Что проверено | Результат |
-|---|---|
-| Windows x64 | Сборка 26300, 26H2 |
-| NVIDIA | GeForce RTX 3060, драйвер 610.88 |
-| FFmpeg и FFprobe | Оба доступны через PATH, 9.0.1-full_build-www.gyan.dev |
-| Возможности сборки | Есть hevc_nvenc, h264_nvenc, libx264, libx265, AAC и scale_cuda. Наличие в списке не доказывает работоспособность |
-| Сборка приложения | .NET Framework Release 534296, системный csc 14.8.10001.0 сообщает C# 5. Список dotnet --list-sdks пуст. Компиляцию не выполняли |
+| Component | Observed |
+| --- | --- |
+| Windows x64 | Build 26300, 26H2 |
+| NVIDIA | GeForce RTX 3060, driver 610.88 |
+| FFmpeg and FFprobe | Both on PATH, 9.0.1-full_build-www.gyan.dev |
+| Listed features | hevc_nvenc, h264_nvenc, libx264, libx265, AAC and scale_cuda. Listing alone does not establish runtime support. |
+| Compiler | .NET Framework release 534296, system csc 14.8.10001.0 with C# 5. No SDK listed by `dotnet --list-sdks`. No compilation during this check. |
 
-## Проверка NVENC
+With eight `lavfi color` frames at 30 fps and output to `-f null NUL`, both NVENC codecs rejected 128 × 128 as too small. Changing only the resolution to 640 × 360 gave exit code 0 for both. This test cannot establish the exact minimum.
 
-На восьми кадрах `lavfi color`, 30 fps, с выводом в `-f null NUL` оба кодировщика отвергли 128×128 как слишком маленький кадр. При замене только размера на 640×360 оба завершились с кодом 0. Точную нижнюю границу этот опыт не устанавливает.
+## Short clip and strict limit
 
-## Строгий лимит на коротком ролике
+The 12-second MP4 contained 1280 × 720 `testsrc2` at 30 fps, H.264 NVENC P4 at 5 Mbps and a 440 Hz sine wave in 48 kHz stereo AAC at 128 kbps. Its path included spaces and Cyrillic characters. Both output codecs used 640 × 360, P4, HQ, VBR, maxrate 1.5×, bufsize 2×, qres, yuv420p, AAC at 96 kbps and faststart MP4.
 
-Вход — MP4, 12 с, `testsrc2` 1280×720 при 30 fps, H.264 NVENC P4 5 Мбит/с и синус 440 Гц, AAC 48 кГц, стерео 128 кбит/с. В пути есть пробелы и кириллица. Для сравнения кодеков зафиксировано разрешение 640×360, аудио AAC 96 кбит/с. Параметры видео в обеих проверках — P4, HQ, VBR, maxrate 1,5×, bufsize 2×, qres, yuv420p. Выход MP4 с faststart.
+With a **961,539-byte limit** and the original 3% reserve, the video budget matches the 50 MB / 624 s example. The retry calculation subtracted 144,000 estimated audio bytes from both sizes. Files were measured after the muxer closed.
 
-Лимит **961 539 байт** даёт такой же начальный видеобитрейт, как пример 50 МБ за 624 с. Для этого опыта резерв первой попытки 3%, при повторе из обоих размеров вычтено 144 000 байт расчётного аудио. Размер измерен после закрытия MP4.
+| Codec | First attempt at 525 kbps (bytes) | Retry (kbps) | Retry (bytes) | Video and audio duration |
+| --- | ---: | ---: | ---: | ---: |
+| HEVC | 1,014,391 | 478 | 924,762 | 12.000 s |
+| H.264 | 1,016,804 | 477 | 925,338 | 12.000 s |
 
-| Кодек | Первая попытка при 525 кбит/с, байт | Повтор, кбит/с | Файл после повтора, байт | Длительность видео и звука |
-|---|---:|---:|---:|---:|
-| HEVC | 1 014 391 | 478 | 924 762 | 12,000 с |
-| H.264 | 1 016 804 | 477 | 925 338 | 12,000 с |
+Both first attempts exceeded the limit. A retry worked here. Only checking the final byte count can enforce the upper bound.
 
-В обоих случаях первая попытка превысила лимит. Повтор помог в этом примере. Гарантию верхней границы даёт только проверка фактического размера перед публикацией.
+## Container and orientation
 
-## Формат и ориентация
+- FFprobe opened the MP4 and its MKV copy with `-protocol_whitelist file -format_whitelist mov,matroska`.
+- `-map_metadata -1 -map_metadata:s -1 -map_chapters -1` removed the test title and both stream handler names. The muxer added its own tags.
+- A 90° display matrix, default autorotation and `scale=360:640,setsar=1` produced 360 × 640 HEVC, SAR 1:1, no residual rotation and 12 seconds on both tracks.
 
-- FFprobe с `-protocol_whitelist file -format_whitelist mov,matroska` открыл MP4 и его копию в MKV.
-- В исходник добавлены тестовые значения title и handler_name обоих потоков. С `-map_metadata -1 -map_metadata:s -1 -map_chapters -1` эти значения исчезли. Служебные теги, которые создаёт сам мультиплексор, остались.
-- На копии с display matrix 90° стандартный autorotate и `scale=360:640,setsar=1` дали HEVC 360×640, SAR 1:1, без остаточного поворота по FFprobe. Оба потока сохранили 12 с.
+## Retry with continuous scaling
 
-После согласования предстоит проверить на реальных видео качество движения и текста, синхронность VFR, скорость и точность попадания в лимит. Здесь не измерялись выигрыш CUDA, работа CPU-кодировщиков и поведение графического интерфейса.
+Each alternative was calculated independently from the same first attempt at 525 kbps and a 961,539-byte limit. Each recalculated the dimensions. The app allows only one retry.
 
-## Повтор при плавном выборе разрешения
+| Codec | First attempt | Factor 0.97 | Factor 0.90 |
+| --- | --- | --- | --- |
+| HEVC | 830 × 466, 1,019,842 bytes | 475 kbps, 790 × 444, 933,337 bytes | 441 kbps, 762 × 428, 848,991 bytes |
+| H.264 | 690 × 388, 967,861 bytes | 505 kbps, 678 × 380, **971,248 bytes** | 468 kbps, 652 × 366, 897,608 bytes |
 
-Отдельное сравнение на том же входе, с тем же лимитом 961 539 байт. Первая попытка при 525 кбит/с. От неё независимо рассчитаны два варианта повтора с разным запасом. В каждом варианте заново выбраны размеры кадра. Во время работы приложения допускается только один повтор.
+The H.264 retry at 0.97 grew despite the lower target rate and resolution. The relationship is nonlinear. Both 0.90 outputs fit, decoded in full and retained 12 seconds of video and audio. One synthetic sample cannot establish quality or reliability on other footage.
 
-| Кодек | Первая попытка | Коэффициент 0,97 | Коэффициент 0,90 |
-|---|---|---|---|
-| HEVC | 830×466, 1 019 842 байта | 475 кбит/с, 790×444, 933 337 байт | 441 кбит/с, 762×428, 848 991 байт |
-| H.264 | 690×388, 967 861 байт | 505 кбит/с, 678×380, **971 248 байт** | 468 кбит/с, 652×366, 897 608 байт |
+## Changing one setting at 525 kbps
 
-При H.264 с коэффициентом 0,97 файл вырос, хотя битрейт и разрешение снизились. Это прямой контрпример предположению о линейной зависимости размера от битрейта. Коэффициент 0,90 оставил больше запаса. Оба результата с этим коэффициентом полностью декодировались без ошибок и сохранили по 12 секунд видео и аудио. Одного синтетического примера недостаточно для оценки качества или надёжности на других роликах.
+The baseline used the same 12-second input, HEVC at 830 × 466, 30 fps, P4, VBR, qres, maxrate 787,500, bufsize 1,050,000 and 96 kbps AAC. Each variant changed one aspect of the baseline. All files retained 12 seconds. The audio experiment left the video budget unchanged.
 
-## Что меняется при одинаковой цели видео 525 кбит/с
+| Change | Actual video rate (bps) | MP4 size (bytes) |
+| --- | ---: | ---: |
+| Baseline | 573,647 | 1,019,842 |
+| 640 × 360 | 570,013 | 1,014,391 |
+| 24 fps | 592,067 | 1,042,624 |
+| 64 kbps AAC | 573,647 | 971,476 |
+| Preset P6 | 573,632 | 1,019,821 |
+| 16-frame look-ahead | 558,188 | 996,661 |
+| Spatial AQ | 566,944 | 1,009,787 |
+| Maxrate 577,500 and buffer 525,000 | 573,594 | 1,019,763 |
+| Keyframe interval 120 | 557,691 | 995,920 |
+| Multipass off | 577,820 | 1,026,102 |
+| CBR with maxrate 525,000 | 541,766 | 972,020 |
+| Three explicit B-frames | 573,647 | 1,019,842 |
 
-Тот же 12-секундный источник. Базовый HEVC 830×466, 30 fps, P4, VBR, qres, maxrate 787 500, bufsize 1 050 000, AAC 96 кбит/с. Каждый вариант сравнивался с базовым отдельно. Все файлы сохранили длительность 12 с. В опыте со звуком высвобождённые биты не перераспределялись в видео.
-
-| Изменение | Фактический видеобитрейт, бит/с | Размер MP4, байт |
-|---|---:|---:|
-| Базовый режим | 573 647 | 1 019 842 |
-| Кадр 640×360 | 570 013 | 1 014 391 |
-| 24 fps | 592 067 | 1 042 624 |
-| AAC 64 кбит/с | 573 647 | 971 476 |
-| Preset P6 | 573 632 | 1 019 821 |
-| Look-ahead 16 кадров | 558 188 | 996 661 |
-| Пространственное AQ | 566 944 | 1 009 787 |
-| Maxrate 577 500 и буфер 525 000 | 573 594 | 1 019 763 |
-| Интервал ключевых кадров 120 | 557 691 | 995 920 |
-| Multipass выключен | 577 820 | 1 026 102 |
-| CBR с maxrate 525 000 | 541 766 | 972 020 |
-| Явно заданы 3 B-кадра | 573 647 | 1 019 842 |
-
-Даже самый маленький из этих вариантов превысил 961 539 байт. Настройки кодировщика влияют на точность и распределение битов. Результаты одного синтетического файла не ранжируют их по качеству или скорости. [Описание look-ahead и AQ у NVIDIA](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-video-encoder-api-prog-guide/index.html).
+Even the smallest output exceeded 961,539 bytes. These settings affect rate accuracy and distribution. The experiment did not rank speed or quality, evaluate phone VFR sync or test CUDA, CPU encoders or the GUI. See [NVIDIA on look-ahead and AQ](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-video-encoder-api-prog-guide/index.html) and the [subsequent application tests](tests-001.md).

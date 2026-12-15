@@ -64,9 +64,9 @@ static class MediaProbe
 
     public static Media Read(Tools tools, string path, CancellationToken token)
     {
-        if (!Tools.IsLocal(path)) throw new InvalidDataException("Выберите файл на локальном диске.");
+        if (!Tools.IsLocal(path)) throw new InvalidDataException(Lang.LocalFile);
         var file = new FileInfo(path);
-        if (!file.Exists || file.Length == 0) throw new InvalidDataException("Файл недоступен или пуст.");
+        if (!file.Exists || file.Length == 0) throw new InvalidDataException(Lang.UnavailableFile);
         var args = new[] { "-v","error","-show_entries",
             "format=duration,format_name:chapter=id:stream=index,codec_type,codec_name,width,height,pix_fmt," +
             "color_transfer,field_order,duration,start_time,avg_frame_rate,nb_frames,sample_aspect_ratio," +
@@ -74,9 +74,9 @@ static class MediaProbe
             "-of","json" }.Concat(Tools.LocalOnly).Concat(new[] {file.FullName});
         var json = new StringBuilder();
         Tools.Run(tools.Ffprobe, args, token, line => {
-            if (json.Length + line.Length > 2097152) throw new InvalidDataException("Слишком много метаданных.");
+            if (json.Length + line.Length > 2097152) throw new InvalidDataException(Lang.ExcessMetadata);
             json.AppendLine(line);
-        }, "Не удалось прочитать видео. Проверьте формат и целостность файла.");
+        }, Lang.ReadFailed);
         Media media = Parse(json.ToString());
         media.Path = file.FullName;
         media.Size = file.Length;
@@ -115,7 +115,7 @@ static class MediaProbe
         string value = matrix != null ? matrix.rotation : v.tags == null ? null : v.tags.rotate;
         double deg = matrix == null && String.IsNullOrWhiteSpace(value) ? 0 : Number(value, -1);
         if (deg % 90 != 0 || Math.Abs(deg) > 360)
-            throw new InvalidDataException("Нестандартный поворот кадра не поддерживается.");
+            throw new InvalidDataException(Lang.Rotation);
         if (matrix != null && matrix.displaymatrix != null)
         {
             var parts = matrix.displaymatrix.Split(new[] {'\n'}, StringSplitOptions.RemoveEmptyEntries)
@@ -123,7 +123,7 @@ static class MediaProbe
                 .ToArray();
             if (parts.Length < 2 || parts[0].Length < 2 || parts[1].Length < 2 ||
                 Number(parts[0][0]) * Number(parts[1][1]) - Number(parts[0][1]) * Number(parts[1][0]) != 4294967296d)
-                throw new InvalidDataException("Зеркальное отражение или деформация кадра не поддерживается.");
+                throw new InvalidDataException(Lang.Mirrored);
         }
         return (int)deg;
     }
@@ -135,19 +135,19 @@ static class MediaProbe
         var v = tracks.FirstOrDefault(t => t.codec_type == "video" &&
             (t.disposition == null || t.disposition.attached_pic == 0));
         if (v == null || v.width <= 0 || v.height <= 0 || data.format == null)
-            throw new InvalidDataException("Не найден видеопоток с известными размерами.");
+            throw new InvalidDataException(Lang.NoVideo);
         var a = tracks.Where(t => t.codec_type == "audio")
             .OrderByDescending(t => t.disposition != null && t.disposition.@default == 1).FirstOrDefault();
 
         v.side_data_list = v.side_data_list ?? new Flags[0];
         if (v.color_transfer == "smpte2084" || v.color_transfer == "arib-std-b67" ||
             v.side_data_list.Any(s => (s.side_data_type ?? "").IndexOf("DOVI", StringComparison.OrdinalIgnoreCase) >= 0))
-            throw new InvalidDataException("HDR и Dolby Vision пока не поддерживаются. Выберите SDR-видео.");
+            throw new InvalidDataException(Lang.Hdr);
         if (!new[] {"yuv420p","yuv422p","yuv444p","yuvj420p","yuvj422p","yuvj444p","nv12",
                     "rgb24","bgr24","bgra","rgba","bgr0","rgb0","gbrp","gray","yuva420p"}.Contains(v.pix_fmt))
-            throw new InvalidDataException("Поддерживается 8-битное SDR-видео. Формат кадра: " + v.pix_fmt);
+            throw new InvalidDataException(Lang.PixelFormat + v.pix_fmt);
         if (!String.IsNullOrEmpty(v.field_order) && v.field_order != "unknown" && v.field_order != "progressive")
-            throw new InvalidDataException("Чересстрочное видео пока не поддерживается.");
+            throw new InvalidDataException(Lang.Interlaced);
 
         var m = new Media {
             VideoIndex = v.index, Codec = v.codec_name, PixelFormat = v.pix_fmt,
@@ -169,10 +169,10 @@ static class MediaProbe
         bool known = m.VideoDuration > 0 && (a == null || m.AudioDuration > 0);
         m.Duration = known ? span : Number(data.format.duration);
         if (m.Duration <= 0 || m.Duration > TimeSpan.MaxValue.TotalSeconds || m.Duration + 0.5 < span)
-            throw new InvalidDataException("Не удалось надёжно определить длительность видео.");
+            throw new InvalidDataException(Lang.UnknownDuration);
         if (m.Fps <= 0) m.Fps = m.Frames / (m.VideoDuration > 0 ? m.VideoDuration : m.Duration);
         if (m.Fps <= 0 || Double.IsInfinity(m.Fps))
-            throw new InvalidDataException("Не удалось определить частоту кадров.");
+            throw new InvalidDataException(Lang.UnknownFps);
         return m;
     }
 
@@ -194,17 +194,17 @@ static class MediaProbe
             !Matches(source.AudioDuration, output.AudioDuration))
         {
             string diagnostic = String.Format(CultureInfo.InvariantCulture,
-                "Ожидалось: MP4, {0} {1}×{2}, SAR 1:1, без поворота, 4:2:0, {3}.\r\n" +
-                "Получено: {4} байт, {5}, {6} {7}×{8}, SAR {9}, поворот {10}°, {11}, звук {12}, каналов {13}, лишние дорожки или главы: {14}.\r\n" +
-                "Длительность в секундах (исходник → результат)\r\n" +
-                "Файл: {15:0.###} → {16:0.###}\r\nВидео: {17:0.###} → {18:0.###}\r\nЗвук: {19:0.###} → {20:0.###}",
+                Lang.Expected +
+                Lang.Actual +
+                Lang.Durations +
+                Lang.StreamDurations,
                 plan.Hevc ? "HEVC" : "H.264", plan.Width, plan.Height,
-                plan.Audio == 0 ? "без звука" : source.Channels == 1 ? "AAC моно" : "AAC стерео",
+                plan.Audio == 0 ? Lang.Silent : source.Channels == 1 ? Lang.Mono : Lang.Stereo,
                 output.Size, output.Format, output.Codec, output.Width, output.Height, output.Sar, output.Rotation,
-                output.PixelFormat, output.AudioCodec ?? "нет", output.Channels, output.Skipped ? "да" : "нет",
+                output.PixelFormat, output.AudioCodec ?? Lang.No, output.Channels, output.Skipped ? Lang.Yes : Lang.No,
                 source.Duration, output.Duration, source.VideoDuration, output.VideoDuration,
                 source.AudioDuration, output.AudioDuration);
-            throw new InvalidDataException("Результат не прошёл проверку. Файл не сохранён.", new Exception(diagnostic));
+            throw new InvalidDataException(Lang.VerifyFailed, new Exception(diagnostic));
         }
     }
 }
